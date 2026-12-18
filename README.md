@@ -27,7 +27,7 @@ player.
 | Left stick | Nunchuk stick | D-pad | Left stick |
 | Right stick | Pointer | Pointer | Right stick |
 | D-pad | D-pad | D-pad, turned | D-pad |
-| A / B | A / B | 1 / 2 | A / B |
+| A / B | A / B | 2 / 1 | A / B |
 | Y / X | 1 / 2 | 1 / 2 | Y / X |
 | L / ZL | C / Z | A / B | L / ZL |
 | R | Shake the Wii Remote | Shake | R |

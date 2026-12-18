@@ -37,7 +37,7 @@
  * right stick's click hide the pointer, or bring it back.
  * With a Nunchuk or none: A and B are the buttons of those names, ZR a second
  * B, Y is 1 and X is 2, L is C and ZL is Z. Sideways: the D-pad and the left
- * stick are the Wiimote's D-pad turned, B (with X) is 2 and A (with Y) 1, L is A,
+ * stick are the Wiimote's D-pad turned, A (with X) is 2 and B (with Y) 1, L is A,
  * and ZL (with ZR) B. */
 /* Indices into ir_emu_modes[] */
 #define IR_IDX_RELATIVE 1
@@ -775,12 +775,13 @@ bool input_device_report_input(input_device_t *input_device)
                 s16 x = input->gamepad.axes[EGC_GAMEPAD_AXIS_LEFTX];
                 s16 y = input->gamepad.axes[EGC_GAMEPAD_AXIS_LEFTY];
 
-                /* B is 2 and A is 1 (the table's EAST and SOUTH now), ZL the
-                 * trigger */
+                /* B is 1 and A is 2 (the table's EAST and SOUTH now), as they
+                 * lie on a Wiimote held sideways: 2 the one further right. ZL
+                 * the trigger */
                 if (buttons & BIT(EGC_GAMEPAD_BUTTON_EAST))
-                    wiimote_buttons |= WIIMOTE_BUTTON_TWO;
-                if (buttons & BIT(EGC_GAMEPAD_BUTTON_SOUTH))
                     wiimote_buttons |= WIIMOTE_BUTTON_ONE;
+                if (buttons & BIT(EGC_GAMEPAD_BUTTON_SOUTH))
+                    wiimote_buttons |= WIIMOTE_BUTTON_TWO;
                 if (buttons & BIT(EGC_GAMEPAD_BUTTON_LEFT_PADDLE1))
                     wiimote_buttons |= WIIMOTE_BUTTON_B;
                 if (buttons & BIT(EGC_GAMEPAD_BUTTON_LEFT_SHOULDER))

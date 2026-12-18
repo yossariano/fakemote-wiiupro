@@ -642,11 +642,11 @@ int main(void)
         CHECK(fakes[0].buttons == WIIMOTE_BUTTON_DOWN, "the left stick to the right is its down");
         pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_LEFTX] = 0;
         PRESS(BIT(EGC_GAMEPAD_BUTTON_SOUTH));
-        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_TWO, "B is 2");
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_ONE, "B is 1");
         PRESS(BIT(EGC_GAMEPAD_BUTTON_WEST));
         CHECK(fakes[0].buttons == WIIMOTE_BUTTON_ONE, "Y is 1");
         PRESS(BIT(EGC_GAMEPAD_BUTTON_EAST));
-        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_ONE, "A is 1");
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_TWO, "A is 2");
         PRESS(BIT(EGC_GAMEPAD_BUTTON_EAST) | BIT(EGC_GAMEPAD_BUTTON_SOUTH));
         CHECK(fakes[0].buttons == (WIIMOTE_BUTTON_ONE | WIIMOTE_BUTTON_TWO), "A and B: 1 and 2");
         PRESS(BIT(EGC_GAMEPAD_BUTTON_NORTH));
