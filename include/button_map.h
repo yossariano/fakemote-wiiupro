@@ -79,6 +79,8 @@ void bm_map_ir_analog_axis(
     /* Outputs */
     struct ir_dot_t ir_dots[static IR_MAX_DOTS]);
 
+/* Moves the analog pointer's middle down by that many steps (up: negative) */
+void bm_ir_trim_y(int steps);
 void bm_set_sensor_bar_position_top(bool on_top);
 
 static inline bool bm_check_switch_mapping(u32 buttons, bool *switch_mapping,

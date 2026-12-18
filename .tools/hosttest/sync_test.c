@@ -102,6 +102,7 @@ bool bt_ds4_hci_command_busy(void) { return false; }
 bool bt_ds4_hold_reset(void) { return false; }
 void bt_ds4_note_host_hci_command(u16 opcode) { (void)opcode; }
 int bt_ds4_num_listed(void) { return listed; }
+bool bt_ds4_wanted(void) { return listed > 0; }
 int bt_ds4_reserve_acl_buffers(int n, int m) { (void)n; (void)m; return 0; }
 static u64 title_now; /* what ES says runs (0: ES failed) */
 static int links_gone;

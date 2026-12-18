@@ -844,7 +844,37 @@ __attribute__((used)) static int OH1_IOS_ReceiveMessage_hook(int queueid, ipcmes
              * may leave no DS4 to save it (it saves when one connects). Not in
              * the Homebrew Channel's apps (WiiFlow, PairMyDS4, title LULZ):
              * those run right after a failing game and would overwrite its log */
-            if (dbglog_tick() == 20 * 1000 / 5) {
+            u32 now = dbglog_tick();
+#ifdef FAKEMOTE_DRC_PROBE
+            /* Is the Wii U GamePad's state here to read? Homebrew finds it (in
+             * a Wii U "Wii VC" launch) by a pointer in OH1, this module's
+             * host: 0x138BB004 at 0x138B2964 or 0x138B2564. Logged 3, 10 and
+             * 19 s in: the two words, then the 32 bytes there if either is
+             * that pointer. */
+            if (now == 3 * 200 || now == 10 * 200 || now == 19 * 200) {
+                static const u32 *const sig[2] = { (const u32 *)0x138B2964,
+                                                   (const u32 *)0x138B2564 };
+                bool found = false;
+                for (int i = 0; i < 2; i++) {
+                    u32 v = *sig[i];
+                    dbglog(DL_DRC, i, v >> 16, v);
+                    found |= v == 0x138BB004;
+                }
+                for (int i = 0; found && i < 8; i++) {
+                    u32 v = ((const u32 *)0x138BB004)[i];
+                    dbglog(DL_DRC, 2 + i, v >> 16, v);
+                }
+            }
+#endif
+            /* (And a minute in: what a controller connected since did.)
+             * FAKEMOTE_QUIET_LOG, for a build given to others: the log is
+             * written when asked for only (- and +), not at every start */
+#ifdef FAKEMOTE_QUIET_LOG
+            (void)now;
+            if (0) {
+#else
+            if (now == 20 * 1000 / 5 || now == 60 * 1000 / 5) {
+#endif
                 u64 title = current_title_id();
                 if (title != 0x000100014C554C5AULL)
                     dbglog_save(false);
@@ -1154,9 +1184,11 @@ static int write_conf(u8 conf_buffer[static 0x4000])
     return ret;
 }
 
+/* BT.DINF, for patch_conf_bt_dinf() and read_bt_pro_list() (one at a time) */
+static struct conf_pads_setting conf_pads;
+
 static int patch_conf_bt_dinf(u8 conf_buffer[static CONF_SIZE])
 {
-    static struct conf_pads_setting conf_pads;
     const bdaddr_t fakes[2] = { FAKE_WIIMOTE_BDADDR(0), FAKE_WIIMOTE_BDADDR(1) };
     int ret, missing, changed;
 
@@ -1200,6 +1232,41 @@ static void read_bt_ds4_list(void)
         bt_ds4_load_list(buf, ret);
 }
 
+/* The console's paired controllers (SYSCONF's BT.DINF): the Wii U Pro
+ * Controllers among them are ours, the others the software stack's */
+static void read_bt_pro_list(const u8 *conf_buffer)
+{
+    int num, stack = 0;
+
+    if (conf_get((u8 *)conf_buffer, "BT.DINF", &conf_pads, sizeof(conf_pads)) != sizeof(conf_pads))
+        return;
+    num = MIN2(conf_pads.num_registered, CONF_PAD_MAX_REGISTERED);
+    for (int i = 0; i < num + CONF_PAD_MAX_ACTIVE + 1; i++) {
+        const struct conf_pad_device *dev = i < num ? &conf_pads.registered[i]
+                                            : i < num + CONF_PAD_MAX_ACTIVE
+                                                ? &conf_pads.active[i - num]
+                                                : &conf_pads.balance_board;
+        static const u8 none[6];
+        bdaddr_t bdaddr;
+        bool pro = false;
+
+        if (memcmp(&dev->bdaddr, none, 6) == 0)
+            continue;
+        /* (Stored most significant byte first) */
+        baswap(&bdaddr, (bdaddr_t *)&dev->bdaddr);
+        /* "Nintendo RVL-CNT-01-UC", as Nintendont tells them */
+        for (int k = 0; k + 3 <= (int)sizeof(dev->name) && dev->name[k]; k++)
+            pro |= dev->name[k] == '-' && dev->name[k + 1] == 'U' && dev->name[k + 2] == 'C';
+        if (pro && i < num)
+            bt_ds4_add_pro(bdaddr.b);
+        else if (!pro) {
+            bt_ds4_add_stack_device(bdaddr.b);
+            stack++;
+        }
+    }
+    dbglog(DL_PRO, bt_ds4_num_pro(), 0, stack);
+}
+
 static int init(void)
 {
     u8 *conf_buffer = boot_buffer;
@@ -1240,6 +1307,8 @@ static int init(void)
 #else
     dbglog(DL_VERSION, FAKEMOTE_VERSION, 0, 0);
 #endif
+    /* Wii U Pro Controllers the console is paired with */
+    read_bt_pro_list(conf_buffer);
 
     /* Patch SYSCONF's BT.DINF */
     ret = patch_conf_bt_dinf(conf_buffer);

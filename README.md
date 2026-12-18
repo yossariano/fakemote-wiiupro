@@ -16,6 +16,45 @@ _A Wii cIOS module that fakes Wiimotes from the input of USB game controllers._
 - Both controllers emulate a Wiimote with an extension: Nunchuk, none or Classic Controller. Press L2+R2+L3+R3 to cycle through them (L1+L3 on controllers without L2 and R2). Virtual Console titles start with the Classic Controller, everything else with the Nunchuk; a choice made with the combo stays for that title
 - A DS4's touchpad is the IR pointer (direct mode). Without a touchpad, or in the Classic Controller layout, there are three IR pointer emulation modes: direct (touchpad, only for DS4), analog axis relative (move the pointer with the right analog) and analog axis absolute (the pointer is moved proportionally to the right analog starting from the center). Press R1+R3 to switch between them
 
+### Wii U Pro Controller (Bluetooth)
+A Wii U Pro Controller the console is paired with connects when one of its buttons is
+pressed, and is a Wii Remote with a Nunchuk (or none, or a Classic Controller: ZL+ZR+both
+stick clicks cycles through them) for the game. All four of its LEDs are lit until it's a
+player.
+
+| Pro Controller | Nunchuk | Sideways Wii Remote | Classic Controller |
+|:--|:--|:--|:--|
+| Left stick | Nunchuk stick | D-pad | Left stick |
+| Right stick | Pointer | Pointer | Right stick |
+| D-pad | D-pad | D-pad, turned | D-pad |
+| A / B | A / B | 1 / 2 | A / B |
+| Y / X | 1 / 2 | 1 / 2 | Y / X |
+| L / ZL | C / Z | A / B | L / ZL |
+| R | Shake the Wii Remote | Shake | R |
+| ZR | B | B | ZR |
+| Left stick click | Shake the Nunchuk | | |
+| Right stick click | Shake the Wii Remote | Shake | |
+| + / - / HOME | + / - / HOME | + / - / HOME | + / - / HOME |
+
+R with the D-pad (or the right stick's click with the D-pad, the only way out of the
+Classic Controller's layout, where R and the D-pad are the game's) chooses the layout: left the sideways Wii Remote, right the Classic
+Controller, up the Nunchuk with a pointer that springs back to the center, down the
+Nunchuk with a pointer that stays where it's left. The choice is shown on the LEDs for a
+moment (the left two, the right two, the inner two, the outer two) with a short buzz.
+Holding R and moving the right stick tilts the Wii Remote instead of pointing with it:
+flat at rest, on its side or on end with the stick pushed all the way.
+R with the right stick's click hides the pointer (as a Wii Remote pointed away from the
+screen), or brings it back.
+
+It has no motion sensor: a shake swings the accelerometer for as long as the button is
+held (a third of a second at least). - and + together save the diagnostic log. One that
+isn't in the console's own list of paired controllers (paired on the Wii U side only) is
+taken on trial when it asks to connect, and kept if it says it's a Wii U Pro Controller.
+
+The module has no room for this and the Bluetooth DS4's speaker both: the speaker is left
+out unless the build is configured with `-DFAKEMOTE_DS4_SPEAKER=ON` (which then doesn't
+link until room is made).
+
 ## Installation
 1) Download [d2x cIOS Installer for regular Wii](https://wii.hacks.guide/cios.html)/[d2x cIOS Installer for vWii](https://wiiu.hacks.guide/#/vwii-modding) and extract it to the SD card
 2) Copy `FAKEMOTE.app` to the d2x cIOS Installer directory that contains the modules of the cIOS version you want to install.
@@ -93,6 +132,15 @@ The configure step applies the fixes in `patches/` to the `embedded-game-control
 4. `FAKEMOTE.app` will be generated
 
 I recommend passing `-DCMAKE_COLOR_DIAGNOSTICS:BOOL=TRUE`, especially when using Ninja.
+
+##### The Wii U Pro Controller build
+The module has a fixed amount of room, and the Pro Controller's layouts don't fit next to
+the USB controllers. The build given out for the Wii U is configured with:
+
+- `-DFAKEMOTE_WIIU_ONLY=ON`: no USB controller drivers (DualShock 3 and 4 by cable).
+  Without it the link fails for lack of room.
+- `-DFAKEMOTE_QUIET_LOG=ON`: the diagnostic log is written only when asked for (- and +),
+  not at every start.
 
 ## Credits
 - [Dolphin emulator](https://dolphin-emu.org/) developers

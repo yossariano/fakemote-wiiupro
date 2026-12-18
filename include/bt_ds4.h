@@ -27,6 +27,32 @@
 
 #define BT_DS4_LIST_PATH "/shared2/sys/ds4wiibt.dat"
 
+/*
+ * Wii U Pro Controllers.
+ *
+ * One speaks a Wii Remote's protocol, but games don't know its kind and ignore
+ * it. It connects as a Wii Remote does (it pages the console when a button is
+ * pressed, then opens the HID channels itself), and is handled here like a DS4:
+ * its connection is hidden from the software stack and it drives a fake
+ * Wiimote. Those the console is paired with are in SYSCONF's BT.DINF with a
+ * name ending in "-UC" (bt_ds4_add_pro()). One paired on the Wii U side only
+ * isn't: a connection request from a peripheral that neither list knows
+ * (bt_ds4_add_stack_device(): the stack's own) is taken on trial, and kept if
+ * the device says it's a Wii U Pro Controller (its extension ID).
+ */
+#define BT_PRO_MAX_LISTED 8
+#define BT_STACK_MAX_DEVS 20
+/* After bt_ds4_init(). bdaddr: 6 bytes in HCI order (least significant first).
+ * False if it wasn't added (the list is full, or has it) */
+bool bt_ds4_add_pro(const u8 *bdaddr);
+void bt_ds4_add_stack_device(const u8 *bdaddr);
+/* How many paired Wii U Pro Controllers were added */
+int bt_ds4_num_pro(void);
+/* Whether Wii U Pro Controllers are taken at all (they are unless turned off) */
+void bt_ds4_pro_enable(bool on);
+/* Whether any controller of ours can connect: page scan is then kept on */
+bool bt_ds4_wanted(void);
+
 /* Reset all state, forget the list */
 /* Start the audio settings' trials again (bt_ds4.c's audio_cfgs[]): for the
  * host tests; on the console the next IOS load does */

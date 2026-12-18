@@ -3,6 +3,10 @@
 #include "internals.h"
 
 static bool s_sensor_bar_position_top = false;
+/* The pointer's middle moved down (up, negative) by hand, in the camera's
+ * units: for finding where a game's middle is (bm_ir_trim_y()) */
+#define IR_TRIM_STEP 8
+static s16 s_ir_trim_y;
 
 static inline u8 s16_to_u8(s16 value)
 {
@@ -123,6 +127,14 @@ void bm_map_ir_direct(
 /* For the analog axis IR modes: axes are -32768..32767 */
 #define IR_ANALOG_DEAD_ZONE 4096
 #define IR_RELATIVE_DIVISOR 4096
+/* The screen's half width and height about its middle, in the camera's units,
+ * and where its middle is: the camera's own, whatever the sensor bar's place
+ * (IR_VERTICAL_OFFSET isn't applied). Measured on a console in Metroid Prime
+ * Trilogy with bm_ir_trim_y(): the view at rest with the dots' middle at 387,
+ * and four fifths of the screen's height reached with a half height of 214. */
+#define IR_ANALOG_HALF_X   ((IR_DOT_CENTER_MAX_X - IR_DOT_CENTER_MIN_X) / 2)
+#define IR_ANALOG_HALF_Y   268
+#define IR_ANALOG_MIDDLE_Y 387
 
 void bm_map_ir_analog_axis(
     /* Inputs */
@@ -131,7 +143,6 @@ void bm_map_ir_analog_axis(
     /* Outputs */
     struct ir_dot_t ir_dots[static IR_MAX_DOTS])
 {
-    struct ir_dot_t dot;
 
     for (int i = 0; i < num_analog_axis; i++) {
         if (ir_analog_axis_map[i]) {
@@ -149,27 +160,37 @@ void bm_map_ir_analog_axis(
                 state->position[ir_analog_axis_map[i] - 1] = pos < 0 ? 0 : pos;
             } else if (mode == BM_IR_EMULATION_MODE_ABSOLUTE_ANALOG_AXIS) {
                 /* The stick's range covers the screen */
-                int half = x ? (IR_DOT_CENTER_MAX_X - IR_DOT_CENTER_MIN_X) / 2
-                             : (IR_DOT_CENTER_MAX_Y - IR_DOT_CENTER_MIN_Y) / 2;
+                int half = x ? IR_ANALOG_HALF_X : IR_ANALOG_HALF_Y;
                 u16 center = x ? IR_CENTER_X : IR_CENTER_Y;
                 state->position[ir_analog_axis_map[i] - 1] = center + val * half / 32768;
             }
         }
     }
 
-    if (state->position[BM_IR_AXIS_X - 1] < IR_DOT_CENTER_MIN_X)
-        state->position[BM_IR_AXIS_X - 1] = IR_DOT_CENTER_MIN_X;
-    else if (state->position[BM_IR_AXIS_X - 1] > IR_DOT_CENTER_MAX_X)
-        state->position[BM_IR_AXIS_X - 1] = IR_DOT_CENTER_MAX_X;
+    /* The pointer's range is the screen's and no more (it would be lost past
+     * the edge) */
+    for (int i = 0; i < 2; i++) {
+        int half = i ? IR_ANALOG_HALF_Y : IR_ANALOG_HALF_X;
+        int center = i ? IR_CENTER_Y : IR_CENTER_X;
+        if (state->position[i] < center - half)
+            state->position[i] = center - half;
+        else if (state->position[i] > center + half)
+            state->position[i] = center + half;
+    }
 
-    if (state->position[BM_IR_AXIS_Y - 1] < IR_DOT_CENTER_MIN_Y)
-        state->position[BM_IR_AXIS_Y - 1] = IR_DOT_CENTER_MIN_Y;
-    else if (state->position[BM_IR_AXIS_Y - 1] > IR_DOT_CENTER_MAX_Y)
-        state->position[BM_IR_AXIS_Y - 1] = IR_DOT_CENTER_MAX_Y;
+    /* (Not map_ir_dot(): see IR_ANALOG_MIDDLE_Y) */
+    {
+        int x = IR_DOT_CENTER_MIN_X + IR_DOT_CENTER_MAX_X - state->position[BM_IR_AXIS_X - 1];
+        int y = IR_ANALOG_MIDDLE_Y + IR_CENTER_Y - state->position[BM_IR_AXIS_Y - 1] + s_ir_trim_y;
+        ir_dots[0].x = x - IR_HORIZONTAL_OFFSET;
+        ir_dots[1].x = x + IR_HORIZONTAL_OFFSET;
+        ir_dots[0].y = ir_dots[1].y = y < 0 ? 0 : y > 767 ? 767 : y;
+    }
+}
 
-    dot.x = state->position[BM_IR_AXIS_X - 1];
-    dot.y = IR_DOT_CENTER_MIN_Y + (IR_DOT_CENTER_MAX_Y - state->position[BM_IR_AXIS_Y - 1]);
-    map_ir_dot(ir_dots, &dot);
+void bm_ir_trim_y(int steps)
+{
+    s_ir_trim_y += steps * IR_TRIM_STEP;
 }
 
 void bm_set_sensor_bar_position_top(bool on_top)

@@ -25,6 +25,7 @@ static int fails = 0;
     } while (0)
 
 /* ---- stubs ---- */
+#define LAYOUT_BUZZ_TICKS 40
 static int log_saves, last_leds = -1, n_leds;
 static u16 acc_x, acc_y, acc_z;
 static struct ir_dot_t last_dots[IR_MAX_DOTS];
@@ -34,7 +35,8 @@ int dbglog_save(bool keep) { (void)keep; log_saves++; return 800; }
 int egc_input_device_suspend(egc_input_device_t *d) { d->suspended = true; return 0; }
 int egc_input_device_resume(egc_input_device_t *d) { d->suspended = false; return 0; }
 int egc_input_device_set_leds(egc_input_device_t *d, u32 leds) { (void)d; last_leds = leds; n_leds++; return 0; }
-int egc_input_device_set_rumble(egc_input_device_t *d, u32 i) { (void)d; (void)i; return 0; }
+static int last_rumble;
+int egc_input_device_set_rumble(egc_input_device_t *d, u32 i) { (void)d; last_rumble = i != 0; return 0; }
 void bt_ds4_disconnect_device(egc_input_device_t *d) { (void)d; }
 int bt_ds4_resume(egc_input_device_t *d) { d->suspended = false; return 0; }
 void bt_ds4_speaker_enable(egc_input_device_t *d, bool on) { (void)d; (void)on; }
@@ -412,6 +414,294 @@ int main(void)
         input_device_resume(p);
         CHECK(fakes[1].new_extension == WIIMOTE_EXT_CLASSIC, "Nintendont (GameCube): Classic Controller");
         input_device_handle_removed(&pad, NULL);
+    }
+
+    printf("a controller without a motion sensor (Wii U Pro Controller)\n");
+    {
+        static const egc_device_description_t pro_desc = {
+            .vendor_id = 0x057e, .product_id = 0x0330,
+            .available_buttons = BUTTONS | BIT(EGC_GAMEPAD_BUTTON_GUIDE) |
+                                 BIT(EGC_GAMEPAD_BUTTON_LEFT_PADDLE1) |
+                                 BIT(EGC_GAMEPAD_BUTTON_RIGHT_PADDLE1),
+            .num_touch_points = 0, .num_accelerometers = 0,
+        };
+        egc_input_device_t pad;
+        input_device_t *p;
+        const struct wiimote_extension_data_format_nunchuk_t *n = (const void *)last_ext;
+        int lo = 1023, hi = 0, zlo = 1023, zhi = 0, nlo = 255, nhi = 0;
+#define PRESS(b) do { pad.state.gamepad.buttons = (b); input_device_report_input(p); } while (0)
+#define LAYOUT(b) PRESS(b)
+
+        input_devices_init();
+        title_now = 0;
+        init_dev(&pad, &pro_desc, EGC_CONNECTION_BT);
+        input_device_add(&pad);
+        p = assign(0);
+        CHECK(p != NULL, "assigned");
+        input_device_resume(p);
+        for (int i = 0; i < 5; i++)
+            input_device_report_input(p);
+        CHECK(fakes[0].new_extension == WIIMOTE_EXT_NUNCHUK, "it starts with the Nunchuk, and keeps it");
+        {
+            /* and with the pointer that stays: pushed, then let go */
+            int x0;
+            pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTX] = 32767;
+            for (int i = 0; i < 10; i++)
+                input_device_report_input(p);
+            x0 = last_dots[0].x;
+            pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTX] = 0;
+            input_device_report_input(p);
+            CHECK(last_dots[0].x == x0, "and with the pointer that stays where it's left");
+            pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTX] = -32768;
+            for (int i = 0; i < 10; i++)
+                input_device_report_input(p);
+            pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTX] = 0;
+        }
+        input_device_report_input(p);
+        CHECK(acc_x == ACCEL_ZERO_G && acc_y == ACCEL_ZERO_G && acc_z == ACCEL_ONE_G,
+              "at rest: flat, 1 g up (%d %d %d)", acc_x, acc_y, acc_z);
+        CHECK(n->ax == ACCEL_ZERO_G >> 2 && n->az == ACCEL_ONE_G >> 2, "the Nunchuk too (%d %d)", n->ax, n->az);
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_SOUTH));
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_B, "B (bottom) is the Wii Remote's B");
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_EAST));
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_A, "A (right) is the Wii Remote's A");
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_EAST) | BIT(EGC_GAMEPAD_BUTTON_SOUTH));
+        CHECK(fakes[0].buttons == (WIIMOTE_BUTTON_A | WIIMOTE_BUTTON_B), "both: both");
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_WEST));
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_ONE, "Y is 1");
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_NORTH));
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_TWO, "X is 2");
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_RIGHT_PADDLE1));
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_B, "ZR is the Wii Remote's B");
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_LEFT_SHOULDER));
+        CHECK(n->bt.z && !n->bt.c, "L is the Nunchuk's C"); /* (0: pressed) */
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_LEFT_PADDLE1));
+        CHECK(!n->bt.z && n->bt.c, "ZL is the Nunchuk's Z");
+        CHECK(acc_x == ACCEL_ZERO_G && n->ax == ACCEL_ZERO_G >> 2, "none of those shakes anything");
+
+        /* The right stick's click: a tap shakes the Wiimote for SHAKE_MIN_TICKS */
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_RIGHT_STICK));
+        CHECK(fakes[0].buttons == 0 && n->bt.z && n->bt.c, "the right stick's click isn't a button");
+        pad.state.gamepad.buttons = 0;
+        for (int i = 0; i < 59; i++) {
+            ticks(1);
+            input_device_report_input(p);
+            lo = acc_x < lo ? acc_x : lo; hi = acc_x > hi ? acc_x : hi;
+            zlo = acc_z < zlo ? acc_z : zlo; zhi = acc_z > zhi ? acc_z : zhi;
+            nlo = n->ax < nlo ? n->ax : nlo; nhi = n->ax > nhi ? n->ax : nhi;
+        }
+        CHECK(hi - ACCEL_ZERO_G > 300 && ACCEL_ZERO_G - lo > 300, "a tap of it shakes the Wiimote: X %d..%d", lo, hi);
+        CHECK(zhi < 1023 && zlo > 0, "within the accelerometer's range: Z %d..%d", zlo, zhi);
+        CHECK(nlo == nhi, "and not the Nunchuk");
+        ticks(2);
+        input_device_report_input(p);
+        CHECK(acc_x == ACCEL_ZERO_G && acc_z == ACCEL_ONE_G, "then at rest again");
+        /* R: for as long as it's held, and not the Nunchuk's Z any more */
+        pad.state.gamepad.buttons = BIT(EGC_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+        lo = 1023; hi = 0;
+        for (int i = 0; i < 400; i++) {
+            ticks(1);
+            input_device_report_input(p);
+            if (i > 300) { lo = acc_x < lo ? acc_x : lo; hi = acc_x > hi ? acc_x : hi; }
+        }
+        CHECK(hi - lo > 600, "R held shakes for as long");
+        CHECK(n->bt.z && n->bt.c && fakes[0].buttons == 0, "and is no button");
+        pad.state.gamepad.buttons = 0;
+        ticks(100);
+        /* The left stick's click: the Nunchuk */
+        pad.state.gamepad.buttons = BIT(EGC_GAMEPAD_BUTTON_LEFT_STICK);
+        lo = 1023; hi = 0; nlo = 255; nhi = 0;
+        for (int i = 0; i < 100; i++) {
+            ticks(1);
+            input_device_report_input(p);
+            lo = acc_x < lo ? acc_x : lo; hi = acc_x > hi ? acc_x : hi;
+            nlo = n->ax < nlo ? n->ax : nlo; nhi = n->ax > nhi ? n->ax : nhi;
+        }
+        CHECK(nhi - nlo > 150 && lo == hi, "the left stick's click shakes the Nunchuk alone: %d..%d", nlo, nhi);
+        CHECK(fakes[0].buttons == 0, "and isn't HOME");
+        pad.state.gamepad.buttons = 0;
+        ticks(100);
+
+        /* R + the D-pad: the layouts */
+        last_leds = -1;
+        LAYOUT(BIT(EGC_GAMEPAD_BUTTON_RIGHT_SHOULDER) | BIT(EGC_GAMEPAD_BUTTON_DPAD_UP));
+        CHECK(fakes[0].new_extension == WIIMOTE_EXT_NUNCHUK && fakes[0].buttons == 0,
+              "R + up keeps the Nunchuk, and the D-pad isn't pressed");
+        CHECK(last_leds == 0x6 && last_rumble, "shown on the inner two LEDs, with a buzz");
+        ticks(LAYOUT_BUZZ_TICKS + 1);
+        CHECK(!last_rumble, "a short one");
+        ticks(300);
+        CHECK(last_leds == 0x1, "then the player's LED again (0x%x)", last_leds);
+        pad.state.gamepad.buttons = 0;
+        pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTX] = 32767;
+        input_device_report_input(p);
+        {
+            int x_far = last_dots[0].x;
+            pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTX] = 0;
+            input_device_report_input(p);
+            CHECK(last_dots[0].x != x_far, "its pointer springs back to the centre (%d, %d)", x_far, last_dots[0].x);
+            CHECK(x_far < 140 && abs(last_dots[1].x - 64 - 512) <= 1 && last_dots[0].y == 387,
+                  "from the screen's edge to its middle, the camera's (%d, %d %d)", x_far,
+                  last_dots[1].x, last_dots[0].y);
+            pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTY] = 32767;
+            input_device_report_input(p);
+            CHECK(abs(last_dots[0].y - 119) <= 1, "up: the top of the screen (%d)", last_dots[0].y);
+            pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTY] = -32768;
+            input_device_report_input(p);
+            CHECK(abs(last_dots[0].y - 655) <= 1, "down: as far below the middle (%d)", last_dots[0].y);
+            pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTY] = 0;
+        }
+        LAYOUT(BIT(EGC_GAMEPAD_BUTTON_RIGHT_SHOULDER) | BIT(EGC_GAMEPAD_BUTTON_DPAD_DOWN));
+        CHECK(last_leds == 0x9, "R + down: the outer two LEDs");
+        pad.state.gamepad.buttons = 0;
+        pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTX] = 32767;
+        for (int i = 0; i < 30; i++)
+            input_device_report_input(p);
+        {
+            int x_far = last_dots[0].x;
+            pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTX] = 0;
+            input_device_report_input(p);
+            CHECK(last_dots[0].x == x_far, "its pointer stays where it's left");
+        }
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_DPAD_DOWN));
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_DOWN, "the D-pad alone is the D-pad");
+        PRESS(0);
+
+        /* The left stick's click + the D-pad: the pointer's middle, by hand */
+        LAYOUT(BIT(EGC_GAMEPAD_BUTTON_RIGHT_SHOULDER) | BIT(EGC_GAMEPAD_BUTTON_DPAD_UP));
+        PRESS(0);
+        {
+            int y0 = last_dots[0].y;
+            for (int i = 0; i < 3; i++) {
+                PRESS(BIT(EGC_GAMEPAD_BUTTON_LEFT_STICK) | BIT(EGC_GAMEPAD_BUTTON_DPAD_DOWN));
+                CHECK(fakes[0].buttons == 0, "(the D-pad not pressed)");
+                PRESS(BIT(EGC_GAMEPAD_BUTTON_LEFT_STICK));
+            }
+            PRESS(0);
+            CHECK(last_dots[0].y == y0 + 24, "three steps down: 24 lower (%d, %d)", y0, last_dots[0].y);
+            PRESS(BIT(EGC_GAMEPAD_BUTTON_LEFT_STICK) | BIT(EGC_GAMEPAD_BUTTON_DPAD_UP));
+            PRESS(0);
+            CHECK(last_dots[0].y == y0 + 16, "one up");
+            bm_ir_trim_y(-2);
+        }
+        LAYOUT(BIT(EGC_GAMEPAD_BUTTON_RIGHT_SHOULDER) | BIT(EGC_GAMEPAD_BUTTON_DPAD_DOWN));
+        PRESS(0);
+        ticks(400);
+
+        /* R + the right stick's click: no pointer */
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_RIGHT_SHOULDER) | BIT(EGC_GAMEPAD_BUTTON_RIGHT_STICK));
+        CHECK(last_dots[0].x == 1023 && last_dots[0].y == 1023, "R + the right stick's click hides the pointer");
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_RIGHT_SHOULDER));
+        CHECK(last_dots[0].x == 1023, "and it stays hidden with one let go");
+        PRESS(0);
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_RIGHT_SHOULDER) | BIT(EGC_GAMEPAD_BUTTON_RIGHT_STICK));
+        CHECK(last_dots[0].x != 1023, "again: it's back");
+        PRESS(0);
+        ticks(400);
+
+        /* R held and the right stick: tilt, no shake, the pointer still */
+        ticks(400);
+        PRESS(0);
+        {
+            int px = last_dots[0].x;
+            pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTX] = 32767;
+            PRESS(BIT(EGC_GAMEPAD_BUTTON_RIGHT_SHOULDER));
+            ticks(3);
+            input_device_report_input(p);
+            CHECK(acc_x > ACCEL_ZERO_G + 90 && abs(acc_z - ACCEL_ZERO_G) < 6,
+                  "R + the stick to the right: on its side (%d %d %d)", acc_x, acc_y, acc_z);
+            CHECK(last_dots[0].x == px, "and the pointer keeps still");
+            pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTX] = 16384;
+            input_device_report_input(p);
+            ticks(7);
+            input_device_report_input(p);
+            CHECK(acc_x > ACCEL_ZERO_G + 40 && acc_z > ACCEL_ZERO_G + 80 && acc_y == ACCEL_ZERO_G,
+                  "half way: steady, no shake (%d %d %d)", acc_x, acc_y, acc_z);
+            pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTX] = 0;
+            pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTY] = 32767;
+            input_device_report_input(p);
+            CHECK(acc_y > ACCEL_ZERO_G + 90, "up: on end (%d)", acc_y);
+            pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTY] = 0;
+            PRESS(0);
+            ticks(400);
+            input_device_report_input(p);
+            CHECK(acc_x == ACCEL_ZERO_G && acc_z == ACCEL_ONE_G, "let go: flat again");
+        }
+
+        /* Sideways */
+        LAYOUT(BIT(EGC_GAMEPAD_BUTTON_RIGHT_SHOULDER) | BIT(EGC_GAMEPAD_BUTTON_DPAD_LEFT));
+        CHECK(fakes[0].new_extension == WIIMOTE_EXT_NONE && last_leds == 0x3, "R + left: no extension, the left two LEDs");
+        PRESS(0);
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_DPAD_UP));
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_RIGHT, "sideways: up is the Wiimote's right");
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_DPAD_LEFT));
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_UP, "left is its up");
+        pad.state.gamepad.buttons = 0;
+        pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_LEFTX] = 30000;
+        input_device_report_input(p);
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_DOWN, "the left stick to the right is its down");
+        pad.state.gamepad.axes[EGC_GAMEPAD_AXIS_LEFTX] = 0;
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_SOUTH));
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_TWO, "B is 2");
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_WEST));
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_ONE, "Y is 1");
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_EAST));
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_ONE, "A is 1");
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_EAST) | BIT(EGC_GAMEPAD_BUTTON_SOUTH));
+        CHECK(fakes[0].buttons == (WIIMOTE_BUTTON_ONE | WIIMOTE_BUTTON_TWO), "A and B: 1 and 2");
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_NORTH));
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_TWO, "X is 2 too");
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_LEFT_SHOULDER));
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_A, "L is A");
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_LEFT_PADDLE1));
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_B, "ZL is B");
+        PRESS(BIT(EGC_GAMEPAD_BUTTON_RIGHT_PADDLE1));
+        CHECK(fakes[0].buttons == WIIMOTE_BUTTON_B, "ZR too");
+        PRESS(0);
+
+        /* The Classic Controller: no shake, the buttons its own */
+        LAYOUT(BIT(EGC_GAMEPAD_BUTTON_RIGHT_SHOULDER) | BIT(EGC_GAMEPAD_BUTTON_DPAD_RIGHT));
+        CHECK(fakes[0].new_extension == WIIMOTE_EXT_CLASSIC && last_leds == 0xC, "R + right: the Classic Controller, the right two LEDs");
+        PRESS(0);
+        ticks(100);
+        pad.state.gamepad.buttons = BIT(EGC_GAMEPAD_BUTTON_RIGHT_STICK);
+        acc_x = 1;
+        input_device_report_input(p);
+        ticks(5);
+        input_device_report_input(p);
+        CHECK(acc_x == 1, "no shake with the Classic Controller");
+        PRESS(0);
+        CHECK(last_dots[0].x == 1023 && last_dots[0].y == 1023, "and no pointer");
+        {
+            u8 idle[32];
+            memcpy(idle, last_ext, 32);
+            PRESS(BIT(EGC_GAMEPAD_BUTTON_LEFT_STICK));
+            CHECK(fakes[0].buttons == 0 && !memcmp(idle, last_ext, 32),
+                  "the left stick's click isn't HOME there, nor anything");
+            PRESS(BIT(EGC_GAMEPAD_BUTTON_GUIDE));
+            CHECK(memcmp(idle, last_ext, 32) != 0, "HOME still is");
+            PRESS(0);
+        }
+        {
+            u8 r_only[32];
+            PRESS(BIT(EGC_GAMEPAD_BUTTON_RIGHT_SHOULDER));
+            memcpy(r_only, last_ext, 32);
+            LAYOUT(BIT(EGC_GAMEPAD_BUTTON_RIGHT_SHOULDER) | BIT(EGC_GAMEPAD_BUTTON_DPAD_DOWN));
+            CHECK(fakes[0].new_extension == WIIMOTE_EXT_CLASSIC && memcmp(r_only, last_ext, 32) != 0,
+                  "R + the D-pad there: the game's, both pressed, no change of layout");
+            PRESS(0);
+        }
+        LAYOUT(BIT(EGC_GAMEPAD_BUTTON_RIGHT_STICK) | BIT(EGC_GAMEPAD_BUTTON_DPAD_DOWN));
+        CHECK(fakes[0].new_extension == WIIMOTE_EXT_NUNCHUK, "the right stick's click + down: back to the Nunchuk");
+        PRESS(0);
+        LAYOUT(BIT(EGC_GAMEPAD_BUTTON_RIGHT_STICK) | BIT(EGC_GAMEPAD_BUTTON_DPAD_RIGHT));
+        CHECK(fakes[0].new_extension == WIIMOTE_EXT_CLASSIC, "and it chooses a layout from any");
+        PRESS(0);
+        LAYOUT(BIT(EGC_GAMEPAD_BUTTON_RIGHT_STICK) | BIT(EGC_GAMEPAD_BUTTON_DPAD_DOWN));
+        PRESS(0);
+        input_device_handle_removed(&pad, NULL);
+#undef PRESS
+#undef LAYOUT
     }
 
     printf("%s: %d failure(s)\n", fails ? "FAILED" : "PASSED", fails);

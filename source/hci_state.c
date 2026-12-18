@@ -190,7 +190,7 @@ void hci_state_handle_hci_cmd_from_host(void *data, u32 length, bool *fwd_to_usb
         /* A Bluetooth DS4 connects by paging the Wii, whatever the stack is
          * doing (looking for devices, say): page scan stays on, and the other
          * connection requests the stack didn't want are rejected by bt_ds4 */
-        if (bt_ds4_num_listed() > 0 && !(cp->scan_enable & HCI_PAGE_SCAN_ENABLE)) {
+        if (bt_ds4_wanted() && !(cp->scan_enable & HCI_PAGE_SCAN_ENABLE)) {
             cp->scan_enable |= HCI_PAGE_SCAN_ENABLE;
             os_sync_after_write(&cp->scan_enable, sizeof(cp->scan_enable));
         }

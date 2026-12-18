@@ -103,10 +103,26 @@ enum {
     DL_ASSERT,           /* an assert failed: the Bluetooth thread stops. b: line, c: the
                           * first two letters of the source file's name */
     DL_VERSION,          /* at boot: a: fakemote's version (FAKEMOTE_VERSION) */
+    DL_PRO,              /* a Wii U Pro Controller: a: slot, b: what (| more << 8):
+                          * 0 at boot: paired ones in the console's list (c: the stack's
+                          *   own devices listed),
+                          * 1 a connection request from an unlisted peripheral taken on
+                          *   trial (c: class of device, low 16 bits),
+                          * 2 its first input report (c: button bytes 2 and 3),
+                          * 3 its extension ID read (b >> 8: size and error; c: ID bytes
+                          *   2 and 5, 0xA420 for a Wii U Pro Controller),
+                          * 4 it wasn't one: disconnected, the stack's next time (c: ticks),
+                          * 5 it asked for a link key (refused), 6 for a PIN (refused),
+                          * 7 it didn't open its HID channels: opened by us,
+                          * 8 its layout chosen (input_device.c): a: the LEDs shown for
+                          *   it, c: the buttons down, EGC's bits */
+    DL_DRC,              /* FAKEMOTE_DRC_PROBE (main.c): a: 0 and 1 the two places a
+                          * pointer to the GamePad's state may be, 2..9 the 32 bytes
+                          * there; b, c: the word's halves */
 };
 
 /* Bumped with each build put on the card: the log says which one ran */
-#define FAKEMOTE_VERSION 56
+#define FAKEMOTE_VERSION 75
 
 void dbglog(u8 code, u8 a, u16 b, u16 c);
 /* Counts the periodic timer's 5 ms ticks; returns the count */

@@ -97,6 +97,7 @@ void dbglog_create_file(void)
 #define DBGLOG_KEPT 0x80000000u
 static bool kept_here;
 
+#ifndef FAKEMOTE_WIIU_ONLY
 static bool kept_log_waits(void)
 {
     static u32 head[8] ATTRIBUTE_ALIGN(32);
@@ -108,16 +109,21 @@ static bool kept_log_waits(void)
     os_close(fd);
     return n >= 16 && head[0] == DBGLOG_MAGIC && (head[3] & DBGLOG_KEPT);
 }
+#endif
 
 int dbglog_save(bool keep)
 {
     int fd, ret;
 
     keep |= kept_here;
+    /* (The Wii U build has no PairMyDS4 to copy a kept log and free the
+     * file: a routine save takes its place) */
+#ifndef FAKEMOTE_WIIU_ONLY
     if (!keep && kept_log_waits()) {
         dbglog(DL_SAVED, 1, 0, 0);
         return 0;
     }
+#endif
     kept_here = keep;
     if (repeats) {
         put(DL_REPEATS, 0, repeats, 0);

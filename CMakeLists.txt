@@ -19,6 +19,33 @@ project(
 
 set(ARCH -mcpu=arm926ej-s -mthumb -mthumb-interwork -mbig-endian)
 
+# The DS4's speaker (the fake Wiimote's sound on a Bluetooth DS4) and the Wii U
+# Pro Controller don't both fit in the module's room (link.ld): the speaker is
+# left out unless asked for, and the build then fails at the link
+option(FAKEMOTE_DS4_SPEAKER "Bluetooth DS4 speaker sound (doesn't fit with the rest)" OFF)
+if(FAKEMOTE_DS4_SPEAKER)
+    add_compile_definitions(FAKEMOTE_DS4_SPEAKER=1)
+endif()
+
+# Without the USB controllers (the DualShock 3 and 4 by cable), for a module
+# that serves the Wii U's own controllers only: about 4 KB of room back
+option(FAKEMOTE_WIIU_ONLY "Leave out the USB controllers" OFF)
+if(FAKEMOTE_WIIU_ONLY)
+    add_compile_definitions(FAKEMOTE_WIIU_ONLY=1)
+endif()
+
+# Logs whether the Wii U GamePad's state can be read from here (see main.c)
+option(FAKEMOTE_DRC_PROBE "Log the GamePad's state, if it's there" OFF)
+if(FAKEMOTE_DRC_PROBE)
+    add_compile_definitions(FAKEMOTE_DRC_PROBE=1)
+endif()
+
+# No log written to the console's storage unless asked for (- and +)
+option(FAKEMOTE_QUIET_LOG "Save the diagnostic log on request only" OFF)
+if(FAKEMOTE_QUIET_LOG)
+    add_compile_definitions(FAKEMOTE_QUIET_LOG=1)
+endif()
+
 set(CMAKE_C_STANDARD 11)
 
 add_compile_options(
@@ -96,7 +123,11 @@ add_custom_command(
 # .gitmodules ignores the submodule's changes, so the tree (and the version
 # hash) stays clean.
 set(EGC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/embedded-game-controller)
-set(EGC_PATCHES ${CMAKE_CURRENT_SOURCE_DIR}/patches/egc-usb-fixes.patch)
+set(EGC_PATCHES
+    ${CMAKE_CURRENT_SOURCE_DIR}/patches/egc-usb-fixes.patch
+    # FAKEMOTE_WIIU_ONLY: no USB controller drivers
+    ${CMAKE_CURRENT_SOURCE_DIR}/patches/egc-wiiu-only.patch
+)
 foreach(EGC_PATCH ${EGC_PATCHES})
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${EGC_PATCH})
     # (safe.directory: the tree may belong to another user, in a container)

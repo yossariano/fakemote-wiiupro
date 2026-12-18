@@ -1,0 +1,33 @@
+diff --git a/embedded-game-controller/egc.c b/embedded-game-controller/egc.c
+index c510a32..6806445 100644
+--- a/embedded-game-controller/egc.c
++++ b/embedded-game-controller/egc.c
+@@ -8,11 +8,15 @@
+ #include "usb_backend.h"
+ #include "utils.h"
+ 
++/* FAKEMOTE_WIIU_ONLY: no USB controller is taken (the backend runs as ever,
++ * and finds no driver for any) */
++#ifndef FAKEMOTE_WIIU_ONLY
+ static const egc_device_driver_t *usb_device_drivers[] = {
+     &ds3_usb_device_driver,
+     &ds4_usb_device_driver,
+     &dr_usb_device_driver,
+ };
++#endif
+ 
+ static egc_input_device_cb s_device_added_cb = NULL;
+ static egc_input_device_cb s_device_removed_cb = NULL;
+@@ -20,10 +24,12 @@ static void *s_callbacks_userdata = NULL;
+ 
+ static inline const egc_device_driver_t *get_usb_device_driver_for(u16 vid, u16 pid)
+ {
++#ifndef FAKEMOTE_WIIU_ONLY
+     for (int i = 0; i < ARRAY_SIZE(usb_device_drivers); i++) {
+         if (usb_device_drivers[i]->probe(vid, pid))
+             return usb_device_drivers[i];
+     }
++#endif
+ 
+     return NULL;
+ }

@@ -495,6 +495,8 @@ static void connect_sdp_first(const u8 *bd, u16 handle)
 
 int main(void)
 {
+    /* (Wii U Pro Controllers have their own test: pro_test.c) */
+    bt_ds4_pro_enable(false);
     const u8 mac1[6] = { 0x8C, 0x41, 0xF2, 0x7F, 0xB6, 0x12 }, mac2[6] = { 0xA4, 0xAE, 0x11, 0xDE, 0xB4, 0xCE };
     u8 bd1[6], bd2[6], other[6] = { 1, 2, 3, 4, 5, 6 };
     for (int i = 0; i < 6; i++) { bd1[i] = mac1[5 - i]; bd2[i] = mac2[5 - i]; }

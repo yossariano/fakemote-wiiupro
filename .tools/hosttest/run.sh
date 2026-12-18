@@ -5,8 +5,12 @@ cd "$(dirname "$0")"
 R=../..
 clang -g -O1 -std=gnu11 -Wall -Wno-c23-extensions -fsanitize=address,undefined -fno-sanitize-recover=undefined \
   -I$R/include -I$R/embedded-game-controller/embedded-game-controller -I$R/embedded-game-controller/cios-lib \
-  -DBT_DS4_TEST_TONE test.c $R/source/bt_ds4.c $R/source/sbc_enc.c -lz -o test
+  -DBT_DS4_TEST_TONE -DFAKEMOTE_DS4_SPEAKER test.c $R/source/bt_ds4.c $R/source/sbc_enc.c -lz -o test
 ./test
+clang -g -O1 -std=gnu11 -Wall -Wno-c23-extensions -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+  -I$R/include -I$R/embedded-game-controller/embedded-game-controller -I$R/embedded-game-controller/cios-lib \
+  pro_test.c $R/source/bt_ds4.c $R/source/sbc_enc.c -o pro_test
+./pro_test
 clang -g -O1 -std=gnu11 -Wall -Wno-c23-extensions -fsanitize=address,undefined -fno-sanitize-recover=undefined \
   -I$R/include -I$R/embedded-game-controller/embedded-game-controller -I$R/embedded-game-controller/cios-lib \
   input_test.c $R/source/input_device.c $R/source/button_map.c -o input_test

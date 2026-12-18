@@ -196,6 +196,34 @@ def describe(code, a, b, c):
             return f"title          ES didn't say which title runs (error {b - 0x10000 if b & 0x8000 else b})"
         name = bytes([b >> 8, b & 0xFF, c >> 8, c & 0xFF]).decode("ascii", "replace")
         return f"title          the title running is 0001{a:04X}-{name}"
+    if code == 59:
+        if (b & 0xFF) == 8:
+            which = {0x3: "sideways Wii Remote", 0xC: "Classic Controller", 0x6: "Nunchuk, pointer springs back", 0x9: "Nunchuk, pointer stays"}.get(a, f"LEDs 0x{a:x}")
+            return f"Pro Controller layout chosen: {which} (buttons down: 0x{c:04x})"
+        what = b & 0xFF
+        if what == 0:
+            return f"Pro Controller {a} Wii U Pro Controller(s) in the console's paired list, {c} other device(s)"
+        if what == 1:
+            return f"Pro Controller connection request from an unlisted peripheral (class 0x{c:04X}): taken on trial"
+        if what == 2:
+            return f"Pro Controller {a}: first input report (button bytes 0x{c:04X})"
+        if what == 3:
+            ok = "a Wii U Pro Controller" if c == 0xA420 and not (b >> 8) & 15 else "NOT a Wii U Pro Controller"
+            return f"Pro Controller {a}: extension ID read (status 0x{b >> 8:02X}, ID bytes 0x{c:04X}): {ok}"
+        if what == 4:
+            return f"Pro Controller {a}: not one after {c * 5} ms: disconnected, the stack's next time"
+        if what == 5:
+            return "Pro Controller asked for a LINK KEY: refused"
+        if what == 6:
+            return "Pro Controller asked for a PIN: refused"
+        if what == 7:
+            return f"Pro Controller {a}: didn't open its HID channels, opened by fakemote"
+    if code == 60:
+        v = b << 16 | c
+        if a < 2:
+            where = (0x138B2964, 0x138B2564)[a]
+            return f"GamePad probe  at 0x{where:08X}: 0x{v:08X}" + ("  <- the pointer to its state" if v == 0x138BB004 else "")
+        return f"GamePad probe  state bytes {4 * (a - 2):2}..{4 * (a - 2) + 3}: {v:08x}"
     if code == 58:
         return f"fakemote v{a} started" + (" (Friivolution's build: hooks patched into the IOS)" if b == 1 else "")
     if code == 57:

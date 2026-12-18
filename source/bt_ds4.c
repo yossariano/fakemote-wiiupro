@@ -80,7 +80,11 @@
 #define OP_REJECT_CON           0x040A
 #define OP_READ_CLOCK           0x1407
 #define OP_LINK_KEY_REPLY       0x040B
+#define OP_LINK_KEY_NEG_REPLY   0x040C
 #define OP_PIN_CODE_NEG_REPLY   0x040E
+#define OP_WRITE_LINK_POLICY    0x080D
+/* Role switch and sniff mode allowed, as the stack sets a Wii Remote's link */
+#define PRO_LINK_POLICY         0x0005
 #define OP_CHANGE_CON_PACKET_TYPE 0x040F
 #define OP_WRITE_LINK_SUPERVISION_TIMEOUT 0x0C37
 /* If the console stops answering (its Bluetooth module is reset when the IOS
@@ -130,6 +134,29 @@
 #define HIDP_CONTROL_UNPLUG     0x15
 #define HIDP_DATA_INPUT         0xA1
 #define HIDP_DATA_OUTPUT        0xA2
+
+/* Wii U Pro Controller: a Wii Remote's protocol, the buttons and sticks where
+ * an extension's bytes are (Linux's hid-wiimote, Nintendont's BT.c) */
+#define PRO_VID                 0x057e
+#define PRO_PID                 0x0330
+#define WM_OUT_LEDS             0x11 /* LEDs << 4 | rumble */
+#define WM_OUT_MODE             0x12 /* continuous << 2 | rumble, report */
+#define WM_OUT_READ             0x17
+#define WM_IN_STATUS            0x20
+#define WM_IN_READ_DATA         0x21
+#define WM_IN_ACK               0x22
+#define WM_IN_EXT21             0x3D /* 21 extension bytes, no core buttons */
+#define PRO_STICK_CENTER        0x800
+/* A stick pushed all the way is about this far from its centre */
+#define PRO_STICK_RANGE         1100
+/* The mode asked again this often until its first input report (and once more
+ * after a status report or an acknowledgement, which a clone sends first) */
+#define PRO_MODE_RETRY          100
+/* A controller the console doesn't list has this long to say it's a Wii U Pro
+ * Controller (its extension ID), then it's disconnected and left to the stack */
+#define PRO_VERIFY_TIMEOUT      (3 * 200)
+/* Its channels are its own to open, as a Wii Remote's; if it hasn't by then, we do */
+#define PRO_OPEN_AFTER          (1 * 200)
 
 /* DS4 */
 #define DS4_VID                 0x054c
@@ -250,6 +277,16 @@ static u16 audio_score[AUDIO_CFGS]; /* bytes/s each carried */
 #define AUDIO_WINDOW_LOGS 12 /* windows logged each time the speaker goes on */
 #define DEFAULT_ACL_MTU 339 /* the Wii's controller */
 
+/* The DS4's speaker (the fake Wiimote's sound, SBC encoded) takes room the
+ * module doesn't have beside the Wii U Pro Controller: built with
+ * FAKEMOTE_DS4_SPEAKER or without (the speaker's entry points then do nothing,
+ * and the compiler drops the rest) */
+#ifdef FAKEMOTE_DS4_SPEAKER
+#define HAVE_SPEAKER 1
+#else
+#define HAVE_SPEAKER 0
+#endif
+
 enum { CH_SDP, CH_CTRL, CH_INTR, NUM_CHANNELS };
 static const u16 channel_psm[NUM_CHANNELS] = { 0x0001, 0x0011, 0x0013 };
 
@@ -272,10 +309,20 @@ typedef struct {
 } channel_t;
 
 enum { CONN_FREE, CONN_ACCEPTING, CONN_CONNECTED };
+enum { KIND_DS4, KIND_PRO };
 
 typedef struct {
     egc_input_device_t device; /* first, for its alignment */
     u8 state;
+    u8 kind;      /* KIND_DS4 or KIND_PRO */
+    /* Wii U Pro Controller */
+    bool pro_unverified; /* not in the console's list: taken on trial */
+    bool pro_mode_dirty; /* the reporting mode is to be asked */
+    bool pro_id_dirty;   /* the extension ID is to be read */
+    bool pro_calibrated;
+    u8 pro_leds;         /* the Wiimote's four, bits 0-3 */
+    u16 pro_mode_ticks;  /* since the mode was last asked */
+    s16 pro_center[4];   /* the sticks at rest: LX, RX, LY, RY */
     u8 bdaddr[6]; /* HCI (little-endian) order */
     u16 handle;
     u32 ticks;    /* since the Connection Request / Connection Complete */
@@ -340,6 +387,18 @@ typedef struct {
 
 static u8 listed[BT_DS4_MAX_LISTED][6]; /* HCI order */
 static int num_listed;
+/* Wii U Pro Controllers: the console's paired ones (BT.DINF's whose name ends
+ * in -UC), then those taken on trial (bt_ds4_filter_hci_event(), EV_CON_REQ) */
+static u8 pro_listed[BT_PRO_MAX_LISTED][6];
+static int num_pro, num_pro_paired;
+/* The stack's own devices (Wii Remotes, the Balance Board), never taken */
+static u8 stack_devs[BT_STACK_MAX_DEVS][6];
+static int num_stack_devs;
+/* Unlisted controllers that weren't Wii U Pro Controllers: the stack's next time */
+#define MAX_DENIED 4
+static u8 denied[MAX_DENIED][6];
+static u8 num_denied, next_denied;
+static bool pro_enabled = true;
 /* The dongle's clock as last read for the test tone (clk_wait: ticks a read
  * has been out, 0 if none), the tone's samples due, the ticks counted in a
  * second of the clock */
@@ -452,12 +511,73 @@ static bool is_stale(u16 handle)
     return false;
 }
 
-static bool is_listed(const u8 *bdaddr)
+static bool in_list(u8 (*list)[6], int n, const u8 *bdaddr)
 {
-    for (int i = 0; i < num_listed; i++)
-        if (memcmp(listed[i], bdaddr, 6) == 0)
+    for (int i = 0; i < n; i++)
+        if (memcmp(list[i], bdaddr, 6) == 0)
             return true;
     return false;
+}
+
+static bool is_pro(const u8 *bdaddr)
+{
+    return in_list(pro_listed, num_pro, bdaddr);
+}
+
+/* Ours: a listed DS4 or a Wii U Pro Controller */
+static bool is_listed(const u8 *bdaddr)
+{
+    return in_list(listed, num_listed, bdaddr) || is_pro(bdaddr);
+}
+
+/* Whether any controller of ours can connect: page scan is kept on, and the
+ * controller's ACL buffers are shared out */
+static bool any_listed(void)
+{
+    return num_listed > 0 || num_pro > 0 || pro_enabled;
+}
+
+static void pro_forget(const u8 *bdaddr)
+{
+    /* (The paired ones stay) */
+    for (int i = num_pro_paired; i < num_pro; i++) {
+        if (memcmp(pro_listed[i], bdaddr, 6) == 0) {
+            for (num_pro--; i < num_pro; i++)
+                memcpy(pro_listed[i], pro_listed[i + 1], 6);
+            return;
+        }
+    }
+}
+
+/* A connection request from a device neither we nor the stack list: a Wii U
+ * Pro Controller paired on the Wii U side, as far as we can tell (cod: the
+ * request's class of device, a peripheral's). Taken on trial. */
+static bool pro_take_unlisted(const u8 *bdaddr, const u8 *cod)
+{
+    if (!pro_enabled || (cod[1] & 0x1f) != 0x05)
+        return false;
+    if (in_list(stack_devs, num_stack_devs, bdaddr) || in_list(denied, num_denied, bdaddr))
+        return false;
+    if (num_pro == BT_PRO_MAX_LISTED) {
+        if (num_pro_paired == BT_PRO_MAX_LISTED)
+            return false;
+        /* The oldest trial one not connected makes room */
+        for (int i = num_pro_paired; i < num_pro; i++) {
+            bool used = false;
+            for (int k = 0; k < BT_DS4_MAX_CONNECTIONS; k++)
+                used |= conns[k].state != CONN_FREE && !memcmp(conns[k].bdaddr, pro_listed[i], 6);
+            if (!used) {
+                u8 old[6];
+                memcpy(old, pro_listed[i], 6);
+                pro_forget(old);
+                break;
+            }
+        }
+        if (num_pro == BT_PRO_MAX_LISTED)
+            return false;
+    }
+    memcpy(pro_listed[num_pro++], bdaddr, 6);
+    return true;
 }
 
 static conn_t *conn_by_bdaddr(const u8 *bdaddr)
@@ -495,6 +615,10 @@ static conn_t *conn_alloc(const u8 *bdaddr)
         if (conns[i].state == CONN_FREE) {
             conn_clear(&conns[i]);
             memcpy(conns[i].bdaddr, bdaddr, 6);
+            if (is_pro(bdaddr)) {
+                conns[i].kind = KIND_PRO;
+                conns[i].pro_unverified = !in_list(pro_listed, num_pro_paired, bdaddr);
+            }
             return &conns[i];
         }
     }
@@ -516,6 +640,9 @@ static void conn_teardown(conn_t *conn)
         conn->device_added = false;
         input_device_handle_removed(&conn->device, NULL);
     }
+    /* Taken on trial and never shown to be a Wii U Pro Controller: not ours */
+    if (conn->kind == KIND_PRO && conn->pro_unverified)
+        pro_forget(conn->bdaddr);
     conn_clear(conn);
 }
 
@@ -955,11 +1082,199 @@ static bool acl_room(const conn_t *conn, int n)
 }
 
 /* The report's CRC32 (over the HIDP byte too) in its last 4 bytes */
+static void pro_send_output(conn_t *conn);
+
 static void seal_report(u8 *buf, int len)
 {
     u32 crc = crc32_le(0, buf, len - 4);
     for (int i = 0; i < 4; i++)
         buf[len - 4 + i] = crc >> (8 * i);
+}
+
+/* ---- Wii U Pro Controller ---- */
+
+static const egc_device_description_t pro_description = {
+    .vendor_id = PRO_VID,
+    .product_id = PRO_PID,
+    .available_buttons =
+        BIT(EGC_GAMEPAD_BUTTON_DPAD_UP) | BIT(EGC_GAMEPAD_BUTTON_DPAD_DOWN) |
+        BIT(EGC_GAMEPAD_BUTTON_DPAD_LEFT) | BIT(EGC_GAMEPAD_BUTTON_DPAD_RIGHT) |
+        BIT(EGC_GAMEPAD_BUTTON_NORTH) | BIT(EGC_GAMEPAD_BUTTON_EAST) |
+        BIT(EGC_GAMEPAD_BUTTON_SOUTH) | BIT(EGC_GAMEPAD_BUTTON_WEST) |
+        BIT(EGC_GAMEPAD_BUTTON_LEFT_SHOULDER) | BIT(EGC_GAMEPAD_BUTTON_RIGHT_SHOULDER) |
+        BIT(EGC_GAMEPAD_BUTTON_LEFT_PADDLE1) | BIT(EGC_GAMEPAD_BUTTON_RIGHT_PADDLE1) |
+        BIT(EGC_GAMEPAD_BUTTON_BACK) | BIT(EGC_GAMEPAD_BUTTON_START) |
+        BIT(EGC_GAMEPAD_BUTTON_GUIDE) | BIT(EGC_GAMEPAD_BUTTON_LEFT_STICK) |
+        BIT(EGC_GAMEPAD_BUTTON_RIGHT_STICK),
+    .available_axes = BIT(EGC_GAMEPAD_AXIS_LEFTX) | BIT(EGC_GAMEPAD_AXIS_LEFTY) |
+                      BIT(EGC_GAMEPAD_AXIS_RIGHTX) | BIT(EGC_GAMEPAD_AXIS_RIGHTY),
+    .type = EGC_DEVICE_TYPE_GAMEPAD,
+    .num_touch_points = 0,
+    .num_leds = 4,
+    .num_accelerometers = 0,
+    .has_rumble = true,
+};
+
+/* One Wii Remote output report on the interrupt channel. Each carries the
+ * rumble motor's state in its first byte's bit 0. */
+static bool pro_send_report(conn_t *conn, u8 id, const u8 *payload, int len)
+{
+    u8 buf[2 + 8];
+
+    if (len > 8 || !acl_room(conn, 1))
+        return false;
+    buf[0] = HIDP_DATA_OUTPUT;
+    buf[1] = id;
+    memcpy(buf + 2, payload, len);
+    if (conn->rumble_on || conn->rumble_pulse)
+        buf[2] |= 0x01;
+    return send_l2cap(conn, conn->ch[CH_INTR].rcid, buf, 2 + len) == 0;
+}
+
+/* What's to be sent, one report at a time: the LEDs and rumble, the reporting
+ * mode, the read of the extension ID */
+static void pro_send_output(conn_t *conn)
+{
+    if (!conn->hid_up)
+        return;
+    if (conn->output_dirty) {
+        u8 leds = conn->pro_leds << 4;
+        if (!pro_send_report(conn, WM_OUT_LEDS, &leds, 1))
+            return;
+        /* A pulse that's over: off again */
+        conn->output_dirty = conn->rumble_pulse && !conn->rumble_on;
+        conn->rumble_pulse = false;
+    }
+    if (conn->pro_mode_dirty) {
+        /* Reports when something changes, as Nintendont asks for them */
+        const u8 mode[2] = { 0x00, WM_IN_EXT21 };
+        if (!pro_send_report(conn, WM_OUT_MODE, mode, sizeof(mode)))
+            return;
+        conn->pro_mode_dirty = false;
+        conn->pro_mode_ticks = 0;
+    }
+    if (conn->pro_id_dirty) {
+        /* The extension's ID: 6 bytes of register 0xA400FA */
+        const u8 read[6] = { 0x04, 0xA4, 0x00, 0xFA, 0x00, 0x06 };
+        if (!pro_send_report(conn, WM_OUT_READ, read, sizeof(read)))
+            return;
+        conn->pro_id_dirty = false;
+    }
+}
+
+static s16 pro_axis(int v)
+{
+    v = v * 32767 / PRO_STICK_RANGE;
+    return v > 32767 ? 32767 : v < -32767 ? -32767 : v;
+}
+
+/* e: the 21 extension bytes of report 0x3D (hid-wiimote's wiimod_pro_in_ext()) */
+static void pro_parse_input(conn_t *conn, const u8 *e)
+{
+    egc_input_state_t *state = &conn->device.state;
+    int raw[4];
+    u32 b = 0;
+
+    /* LX, RX, LY, RY: 12 bits each, up and right the larger */
+    for (int i = 0; i < 4; i++)
+        raw[i] = e[2 * i] | ((e[2 * i + 1] & 0x0f) << 8);
+    if (!conn->pro_calibrated) {
+        /* Where the sticks rest, from the first report (unless one is held then) */
+        conn->pro_calibrated = true;
+        for (int i = 0; i < 4; i++) {
+            int off = raw[i] - PRO_STICK_CENTER;
+            conn->pro_center[i] = (off > -500 && off < 500) ? raw[i] : PRO_STICK_CENTER;
+        }
+    }
+    state->gamepad.axes[EGC_GAMEPAD_AXIS_LEFTX] = pro_axis(raw[0] - conn->pro_center[0]);
+    state->gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTX] = pro_axis(raw[1] - conn->pro_center[1]);
+    state->gamepad.axes[EGC_GAMEPAD_AXIS_LEFTY] = pro_axis(raw[2] - conn->pro_center[2]);
+    state->gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTY] = pro_axis(raw[3] - conn->pro_center[3]);
+
+    /* The buttons: 0 when pressed. By where they are (EGC's are an Xbox pad's
+     * places): the Pro Controller's B is the one at the bottom */
+    if (!(e[8] & 0x80))
+        b |= BIT(EGC_GAMEPAD_BUTTON_DPAD_RIGHT);
+    if (!(e[8] & 0x40))
+        b |= BIT(EGC_GAMEPAD_BUTTON_DPAD_DOWN);
+    if (!(e[8] & 0x20))
+        b |= BIT(EGC_GAMEPAD_BUTTON_LEFT_SHOULDER); /* L */
+    if (!(e[8] & 0x10))
+        b |= BIT(EGC_GAMEPAD_BUTTON_BACK); /* - */
+    if (!(e[8] & 0x08))
+        b |= BIT(EGC_GAMEPAD_BUTTON_GUIDE); /* HOME */
+    if (!(e[8] & 0x04))
+        b |= BIT(EGC_GAMEPAD_BUTTON_START); /* + */
+    if (!(e[8] & 0x02))
+        b |= BIT(EGC_GAMEPAD_BUTTON_RIGHT_SHOULDER); /* R */
+    if (!(e[9] & 0x80))
+        b |= BIT(EGC_GAMEPAD_BUTTON_LEFT_PADDLE1); /* ZL */
+    if (!(e[9] & 0x40))
+        b |= BIT(EGC_GAMEPAD_BUTTON_SOUTH); /* B */
+    if (!(e[9] & 0x20))
+        b |= BIT(EGC_GAMEPAD_BUTTON_WEST); /* Y */
+    if (!(e[9] & 0x10))
+        b |= BIT(EGC_GAMEPAD_BUTTON_EAST); /* A */
+    if (!(e[9] & 0x08))
+        b |= BIT(EGC_GAMEPAD_BUTTON_NORTH); /* X */
+    if (!(e[9] & 0x04))
+        b |= BIT(EGC_GAMEPAD_BUTTON_RIGHT_PADDLE1); /* ZR */
+    if (!(e[9] & 0x02))
+        b |= BIT(EGC_GAMEPAD_BUTTON_DPAD_LEFT);
+    if (!(e[9] & 0x01))
+        b |= BIT(EGC_GAMEPAD_BUTTON_DPAD_UP);
+    if (!(e[10] & 0x02))
+        b |= BIT(EGC_GAMEPAD_BUTTON_LEFT_STICK);
+    if (!(e[10] & 0x01))
+        b |= BIT(EGC_GAMEPAD_BUTTON_RIGHT_STICK);
+    state->gamepad.buttons = b;
+}
+
+static bool pro_add_device(conn_t *conn);
+static void pro_deny(conn_t *conn);
+
+static void pro_interrupt_data(conn_t *conn, const u8 *d, u16 len)
+{
+    /* The Wii U Pro Controller's extension ID */
+    static const u8 pro_id[4] = { 0xA4, 0x20, 0x01, 0x20 };
+
+    if (len < 2 || d[0] != HIDP_DATA_INPUT)
+        return;
+    switch (d[1]) {
+    case WM_IN_EXT21:
+        if (len < 2 + 21 || !conn->device_added)
+            return;
+        pro_parse_input(conn, d + 2);
+        if (!conn->got_input) {
+            conn->got_input = true;
+            dbglog(DL_PRO, conn - conns, 2, d[12] << 8 | d[11]);
+        }
+        break;
+    case WM_IN_READ_DATA:
+        /* buttons (2), size - 1 << 4 | error, address (2), data (16) */
+        if (len < 2 + 21 || !conn->pro_unverified)
+            return;
+        dbglog(DL_PRO, conn - conns, 3 | d[4] << 8, d[9] << 8 | d[12]);
+        if ((d[4] & 0x0f) == 0 && memcmp(d + 2 + 5 + 2, pro_id, sizeof(pro_id)) == 0) {
+            conn->pro_unverified = false;
+            pro_add_device(conn);
+        } else if ((d[4] & 0x0f) == 0) {
+            /* Something else answered: a Wii Remote with an extension, say */
+            pro_deny(conn);
+        } else {
+            /* (An error: a clone not ready yet. Asked again with the mode) */
+        }
+        break;
+    case WM_IN_STATUS:
+    case WM_IN_ACK:
+        /* A status report resets the reporting mode of a Wii Remote; a clone
+         * takes the mode only after its first acknowledgement */
+        if (!conn->got_input && conn->pro_mode_ticks > 4) {
+            conn->pro_mode_dirty = true;
+            pro_send_output(conn);
+        }
+        break;
+    }
 }
 
 /* Output report 0x11 on the interrupt channel, as Linux hid-playstation sends it */
@@ -969,6 +1284,10 @@ static void try_send_output(conn_t *conn)
     u8 *rep = buf + 1;
     bool rumble = conn->rumble_on || conn->rumble_pulse;
 
+    if (conn->kind == KIND_PRO) {
+        pro_send_output(conn);
+        return;
+    }
     if (!conn->hid_up || !conn->output_dirty || !acl_room(conn, 1))
         return;
     memset(buf, 0, sizeof(buf));
@@ -1037,6 +1356,8 @@ static bool audio_pkt_busy(void)
  * HCI commands). Nothing else goes on the connection meanwhile. */
 static void audio_continue(conn_t *conn)
 {
+    if (!HAVE_SPEAKER)
+        return;
     u8 buf[4 + AUDIO_FRAG];
     u16 frag = MIN2(acl_mtu, audio_cfgs[audio_cfg].frag);
 
@@ -1079,12 +1400,14 @@ static bool spk_silent(const conn_t *conn, u32 n)
  * for it (or the sound is over) */
 static void spk_try_send(conn_t *conn)
 {
+    if (!HAVE_SPEAKER)
+        return;
     u8 *frame = audio_pkt + 4, *rep = frame + 5;
     const u8 frames = DS4_AUDIO_FRAMES;
     const u16 len = DS4_AUDIO_LEN, flen = SBC_FRAME_LEN(SPK_BITPOOL);
     u32 need;
 
-    if (!conn->hid_up)
+    if (!conn->hid_up || conn->kind != KIND_DS4)
         return;
     if (conn->audio_len) {
         audio_continue(conn);
@@ -1164,6 +1487,8 @@ static void spk_try_send(conn_t *conn)
 /* A tick of sound playing: the link's statistics, and the settings tried */
 static void audio_window(conn_t *conn)
 {
+    if (!HAVE_SPEAKER)
+        return;
     u32 bytes;
     u16 bound;
 
@@ -1221,11 +1546,71 @@ static void set_player_color(conn_t *conn, u32 leds)
     try_send_output(conn);
 }
 
+static const egc_device_driver_t bt_pro_driver;
+
+/* The Wii U Pro Controller is the fake Wiimote layer's from here */
+static bool pro_add_device(conn_t *conn)
+{
+    egc_input_device_t *dev = &conn->device;
+
+    memset(dev, 0, sizeof(*dev));
+    dev->desc = &pro_description;
+    dev->connection = EGC_CONNECTION_BT;
+    dev->driver = &bt_pro_driver;
+    dev->state.gamepad.touch_points[0].x = -1;
+    dev->state.gamepad.touch_points[1].x = -1;
+    conn->got_input = false;
+    if (!input_device_add(dev)) {
+        log_bdaddr("no free input device slot", conn->bdaddr);
+        dbglog(DL_DS4_NO_SLOT, conn - conns, 0, 0);
+        queue_disconnect(conn, HCI_ERR_REMOTE_LOW_RESOURCES);
+        return false;
+    }
+    conn->device_added = true;
+    return true;
+}
+
+/* Not a Wii U Pro Controller after all: disconnected, and the stack's the next
+ * time it connects */
+static void pro_deny(conn_t *conn)
+{
+    dbglog(DL_PRO, conn - conns, 4, conn->ticks);
+    memcpy(denied[next_denied], conn->bdaddr, 6);
+    next_denied = (next_denied + 1) % MAX_DENIED;
+    if (num_denied < MAX_DENIED)
+        num_denied++;
+    if (!conn->disconnecting)
+        queue_disconnect(conn, HCI_ERR_REMOTE_USER_TERMINATED);
+}
+
+static void pro_hid_start(conn_t *conn)
+{
+    conn->hid_up = true;
+    log_bdaddr("Wii U Pro Controller connected", conn->bdaddr);
+    dbglog(DL_DS4_UP, conn - conns, 1, conn->pro_unverified);
+    save_wanted = MAX2(save_wanted, SAVE_ROUTINE);
+    save_quiet = 0;
+
+    /* All four LEDs until it's a player (the fake Wiimote sets its own then,
+     * the game after that); the reporting mode; and for one on trial, its ID */
+    conn->pro_leds = 0x0F;
+    conn->output_dirty = true;
+    conn->pro_mode_dirty = true;
+    conn->pro_id_dirty = conn->pro_unverified;
+    if (!conn->pro_unverified && !pro_add_device(conn))
+        return;
+    pro_send_output(conn);
+}
+
 static void hid_start(conn_t *conn)
 {
     egc_input_device_t *dev = &conn->device;
     u8 get_calibration[2] = { HIDP_GET_REPORT_FEATURE, DS4_FEATURE_CALIBRATION };
 
+    if (conn->kind == KIND_PRO) {
+        pro_hid_start(conn);
+        return;
+    }
     conn->hid_up = true;
     log_bdaddr("connected", conn->bdaddr);
     dbglog(DL_DS4_UP, conn - conns, 0, 0);
@@ -1360,6 +1745,10 @@ static void parse_input(conn_t *conn, const u8 *d, bool full)
 
 static void hid_interrupt_data(conn_t *conn, const u8 *d, u16 len)
 {
+    if (conn->kind == KIND_PRO) {
+        pro_interrupt_data(conn, d, len);
+        return;
+    }
     if (!conn->device_added || len < 2 || d[0] != HIDP_DATA_INPUT)
         return;
     if (d[1] >= DS4_REPORT_FULL && d[1] <= DS4_REPORT_FULL_LAST && len >= 4 + 42) {
@@ -1453,6 +1842,8 @@ static int bt_ds4_set_rumble(egc_input_device_t *device, bool rumble_on)
 
 static void spk_set(conn_t *conn, bool on)
 {
+    if (!HAVE_SPEAKER)
+        return;
     if (on == conn->spk_on)
         return;
     dbglog(DL_SPK, conn - conns, on, conn->spk_skipped << 8 | conn->spk_reports);
@@ -1489,8 +1880,10 @@ static void spk_set(conn_t *conn, bool on)
 
 void bt_ds4_speaker_enable(egc_input_device_t *device, bool on)
 {
+    if (!HAVE_SPEAKER)
+        return;
     conn_t *conn = conn_by_device(device);
-    if (!conn || conn->tone)
+    if (!conn || conn->tone || conn->kind != KIND_DS4)
         return;
     if (on) {
         /* (Back before the last sound played out: it goes on as one) */
@@ -1508,6 +1901,8 @@ static void spk_feed(conn_t *conn, const s16 *samples, int n, u32 rate);
 
 void bt_ds4_speaker_data(egc_input_device_t *device, const s16 *samples, int n, u32 rate)
 {
+    if (!HAVE_SPEAKER)
+        return;
     conn_t *conn = conn_by_device(device);
 
     if (conn && conn->spk_want && !conn->tone && rate)
@@ -1516,6 +1911,8 @@ void bt_ds4_speaker_data(egc_input_device_t *device, const s16 *samples, int n, 
 
 static void spk_feed(conn_t *conn, const s16 *samples, int n, u32 rate)
 {
+    if (!HAVE_SPEAKER)
+        return;
     if (rate != conn->spk_reg_rate) {
         conn->spk_reg_rate = conn->spk_rate = rate;
         conn->spk_step = (MIN2(rate, DS4_AUDIO_RATE) << 16) / DS4_AUDIO_RATE;
@@ -1577,6 +1974,36 @@ static int bt_ds4_suspend(egc_input_device_t *device)
 static const egc_device_driver_t bt_ds4_driver = {
     .disconnect = bt_ds4_suspend,
     .set_leds = bt_ds4_set_leds,
+    .set_rumble = bt_ds4_set_rumble,
+};
+
+static int bt_pro_set_leds(egc_input_device_t *device, u32 leds)
+{
+    conn_t *conn = conn_by_device(device);
+    if (!conn)
+        return -1;
+    conn->pro_leds = leds & 0x0F;
+    conn->output_dirty = true;
+    pro_send_output(conn);
+    return 0;
+}
+
+/* Called when the fake Wiimote is released: all four LEDs, connected and nobody's */
+static int bt_pro_suspend(egc_input_device_t *device)
+{
+    conn_t *conn = conn_by_device(device);
+    if (!conn)
+        return -1;
+    conn->pro_leds = 0x0F;
+    conn->rumble_on = conn->rumble_pulse = false;
+    conn->output_dirty = true;
+    pro_send_output(conn);
+    return 0;
+}
+
+static const egc_device_driver_t bt_pro_driver = {
+    .disconnect = bt_pro_suspend,
+    .set_leds = bt_pro_set_leds,
     .set_rumble = bt_ds4_set_rumble,
 };
 
@@ -1652,6 +2079,8 @@ void bt_ds4_audio_trials_reset(void)
 void bt_ds4_init(void)
 {
     num_listed = 0;
+    num_pro = num_pro_paired = num_stack_devs = 0;
+    num_denied = next_denied = 0;
     memset(conns, 0, sizeof(conns));
     cmd_head = cmd_count = 0;
     cmd_in_flight = host_cmd_in_flight = 0;
@@ -1688,6 +2117,38 @@ int bt_ds4_num_listed(void)
     return num_listed;
 }
 
+bool bt_ds4_wanted(void)
+{
+    return any_listed();
+}
+
+void bt_ds4_pro_enable(bool on)
+{
+    pro_enabled = on;
+}
+
+bool bt_ds4_add_pro(const u8 *bdaddr)
+{
+    if (num_pro_paired != num_pro || num_pro == BT_PRO_MAX_LISTED || is_pro(bdaddr))
+        return false;
+    memcpy(pro_listed[num_pro++], bdaddr, 6);
+    num_pro_paired = num_pro;
+    log_bdaddr("Wii U Pro Controller paired", bdaddr);
+    return true;
+}
+
+void bt_ds4_add_stack_device(const u8 *bdaddr)
+{
+    if (num_stack_devs == BT_STACK_MAX_DEVS || in_list(stack_devs, num_stack_devs, bdaddr))
+        return;
+    memcpy(stack_devs[num_stack_devs++], bdaddr, 6);
+}
+
+int bt_ds4_num_pro(void)
+{
+    return num_pro_paired;
+}
+
 int bt_ds4_reserve_acl_buffers(int num_acl_pkts, int max_acl_size)
 {
     acl_mtu = max_acl_size;
@@ -1695,8 +2156,8 @@ int bt_ds4_reserve_acl_buffers(int num_acl_pkts, int max_acl_size)
     dbglog(DL_ACL_SIZE, 0, max_acl_size, num_acl_pkts);
     /* The most the DS4s use (they share the controller's buffers with the stack's packets:
      * bt_ds4_stack_acl_room()): all but 2 (half at least); none without DS4s */
-    acl_total = num_listed ? num_acl_pkts : 0;
-    acl_buffers = num_listed ? MIN2(ACL_BUFFERS_WANTED, MAX2(num_acl_pkts / 2, num_acl_pkts - 2)) : 0;
+    acl_total = any_listed() ? num_acl_pkts : 0;
+    acl_buffers = any_listed() ? MIN2(ACL_BUFFERS_WANTED, MAX2(num_acl_pkts / 2, num_acl_pkts - 2)) : 0;
     return acl_buffers;
 }
 
@@ -1972,10 +2433,12 @@ int bt_ds4_filter_hci_event(u8 *ev, int len)
     case EV_CON_REQ: /* bdaddr, class of device, link type */
         if (plen < 10)
             return len;
+        if (!is_listed(p) && p[9] == HCI_LINK_ACL && pro_take_unlisted(p, p + 6))
+            dbglog(DL_PRO, 0, 1, p[7] << 8 | p[6]);
         if (!is_listed(p)) {
             /* Page scan is kept on for the DS4s (hci_state.c): the stack has
              * it off, and wouldn't see this request on a real controller */
-            if (num_listed > 0 && !bt_ds4_platform_host_page_scan()) {
+            if (any_listed() && !bt_ds4_platform_host_page_scan()) {
                 dbglog(DL_PAGE_REJECT, 0, 0, 0);
                 queue_reject(p, HCI_ERR_LIMITED_RESOURCES);
                 return 0;
@@ -1993,6 +2456,7 @@ int bt_ds4_filter_hci_event(u8 *ev, int len)
         if (!conn) {
             log_bdaddr("no free connection slot", p);
             queue_reject(p, HCI_ERR_LIMITED_RESOURCES);
+            pro_forget(p); /* (one on trial) */
             return 0;
         }
         log_bdaddr("connection request", p);
@@ -2006,13 +2470,20 @@ int bt_ds4_filter_hci_event(u8 *ev, int len)
         return 0;
 
     case EV_CON_COMPL: /* status, handle, bdaddr, link type, encryption */
+        /* A device the stack connected (one it just paired, say) is the stack's
+         * from now on */
+        if (plen >= 10 && !is_listed(p + 3) && p[0] == 0)
+            bt_ds4_add_stack_device(p + 3);
         if (plen < 10 || !is_listed(p + 3))
             return len;
         conn = conn_by_bdaddr(p + 3);
         if (p[0] != 0) {
             log_bdaddr("connection failed", p + 3);
-            if (conn && conn->state == CONN_ACCEPTING)
+            if (conn && conn->state == CONN_ACCEPTING) {
+                if (conn->kind == KIND_PRO && conn->pro_unverified)
+                    pro_forget(conn->bdaddr);
                 conn_clear(conn);
+            }
             return 0;
         }
         if (p[9] != HCI_LINK_ACL)
@@ -2037,8 +2508,14 @@ int bt_ds4_filter_hci_event(u8 *ev, int len)
             wr16(cp, conn->handle);
             wr16(cp + 2, DS4_LINK_SUPERVISION_TIMEOUT);
             queue_hci_command(OP_WRITE_LINK_SUPERVISION_TIMEOUT, cp, sizeof(cp));
-            wr16(cp + 2, DS4_PACKET_TYPES);
-            queue_hci_command(OP_CHANGE_CON_PACKET_TYPE, cp, sizeof(cp));
+            if (conn->kind == KIND_PRO) {
+                /* It asks for sniff mode itself, as a Wii Remote does */
+                wr16(cp + 2, PRO_LINK_POLICY);
+                queue_hci_command(OP_WRITE_LINK_POLICY, cp, sizeof(cp));
+            } else {
+                wr16(cp + 2, DS4_PACKET_TYPES);
+                queue_hci_command(OP_CHANGE_CON_PACKET_TYPE, cp, sizeof(cp));
+            }
         }
         return 0;
 
@@ -2098,6 +2575,13 @@ int bt_ds4_filter_hci_event(u8 *ev, int len)
     case EV_LINK_KEY_REQ:
         if (plen < 6 || !is_listed(p))
             return len;
+        if (is_pro(p)) {
+            /* A Wii Remote's link isn't authenticated when it reconnects, and
+             * we never ask: should it, there's no key to give */
+            dbglog(DL_PRO, 0, 5, 0);
+            queue_hci_command(OP_LINK_KEY_NEG_REPLY, p, 6);
+            return 0;
+        }
         {
             u8 cp[6 + 16];
             memcpy(cp, p, 6);
@@ -2108,6 +2592,8 @@ int bt_ds4_filter_hci_event(u8 *ev, int len)
     case EV_PIN_CODE_REQ:
         if (plen < 6 || !is_listed(p))
             return len;
+        if (is_pro(p))
+            dbglog(DL_PRO, 0, 6, 0);
         queue_hci_command(OP_PIN_CODE_NEG_REPLY, p, 6);
         return 0;
 
@@ -2196,7 +2682,11 @@ void bt_ds4_tick(void)
         if (conns[i].spk_on)
             save_quiet = 0;
     if (save_wanted && save_quiet >= SAVE_QUIET_TICKS) {
-        dbglog_save(save_wanted == SAVE_KEEP);
+        /* (FAKEMOTE_QUIET_LOG: not the routine ones, a controller connecting) */
+#ifdef FAKEMOTE_QUIET_LOG
+        if (save_wanted == SAVE_KEEP)
+#endif
+            dbglog_save(save_wanted == SAVE_KEEP);
         save_wanted = 0;
     }
     if (cmd_in_flight && ++cmd_in_flight_ticks > HCI_COMMAND_TIMEOUT) {
@@ -2241,14 +2731,36 @@ void bt_ds4_tick(void)
             continue;
         conn->ticks++;
         if (conn->state == CONN_ACCEPTING) {
-            if (conn->ticks > ACCEPT_TIMEOUT)
+            if (conn->ticks > ACCEPT_TIMEOUT) {
+                if (conn->kind == KIND_PRO && conn->pro_unverified)
+                    pro_forget(conn->bdaddr);
                 conn_clear(conn);
+            }
             continue;
+        }
+        if (conn->kind == KIND_PRO && !conn->disconnecting) {
+            /* Its channels, if it left them to us */
+            if (!conn->hid_up && conn->ticks == PRO_OPEN_AFTER &&
+                conn->ch[CH_CTRL].state == CH_CLOSED && conn->ch[CH_INTR].state == CH_CLOSED) {
+                dbglog(DL_PRO, i, 7, 0);
+                open_channel(conn, CH_CTRL);
+            }
+            if (conn->hid_up && !conn->got_input && ++conn->pro_mode_ticks >= PRO_MODE_RETRY) {
+                conn->pro_mode_dirty = true;
+                conn->pro_id_dirty = conn->pro_unverified;
+                conn->pro_mode_ticks = 0;
+            }
+            /* On trial, and it never said what it is */
+            if (conn->hid_up && conn->pro_unverified && conn->ticks > PRO_VERIFY_TIMEOUT)
+                pro_deny(conn);
         }
         if (!conn->hid_up && !conn->disconnecting && conn->ticks > SETUP_TIMEOUT) {
             log_bdaddr("HID setup timed out", conn->bdaddr);
             dbglog(DL_DS4_SETUP_TO, conn - conns, 0, 0);
-            queue_disconnect(conn, HCI_ERR_REMOTE_USER_TERMINATED);
+            if (conn->kind == KIND_PRO && conn->pro_unverified)
+                pro_deny(conn);
+            else
+                queue_disconnect(conn, HCI_ERR_REMOTE_USER_TERMINATED);
         }
         /* Don't stall forever if a completion was lost */
         if (conn->audio_pending && conn->audio_wait_ticks < 255)
