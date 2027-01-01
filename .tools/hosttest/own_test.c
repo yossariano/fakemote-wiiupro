@@ -120,11 +120,18 @@ void bt_ds4_platform_flush_stack_queues(void) { stack_flushes++; }
 struct input_device_t { int id; fake_wiimote_t *w; bool want_sync; int resumed; bool own; bdaddr_t addr; };
 bool input_device_own_address(const input_device_t *d, bdaddr_t *b) { if (d->own) *b = d->addr; return d->own; }
 static input_device_t devs[2] = { { .id = 0 }, { .id = 1 } };
-static bool present[2];
+static bool present[2], is_gamepad[2];
 input_device_t *input_device_get_unassigned(void)
 {
     for (int i = 0; i < 2; i++)
         if (present[i] && !devs[i].w)
+            return &devs[i];
+    return NULL;
+}
+input_device_t *input_device_get_gamepad(void)
+{
+    for (int i = 0; i < 2; i++)
+        if (present[i] && is_gamepad[i] && !devs[i].w)
             return &devs[i];
     return NULL;
 }
@@ -456,6 +463,12 @@ int main(void)
         ev_rd = n_ev;
         ticks(3000);
         CHECK(!next_event(HCI_EVENT_CON_REQ) && !devs[0].w && !devs[1].w, "no fake Wii Remote connects");
+        is_gamepad[1] = true;
+        ev_rd = n_ev;
+        ticks(5);
+        CHECK(next_event(HCI_EVENT_CON_REQ) && !next_event(HCI_EVENT_CON_REQ) && devs[1].w && !devs[0].w, "but the GamePad's");
+        CHECK(accept(&devs[1].w->bdaddr) != 0xFFFF && fake_wiimote_is_connected(devs[1].w), "it's let in");
+        is_gamepad[1] = false;
         cmd(HCI_CMD_RESET, NULL, 0, NULL);
         cmd(HCI_CMD_READ_BUFFER_SIZE, NULL, 0, NULL);
         cmd(HCI_CMD_WRITE_SCAN_ENABLE, &scan, 1, NULL);

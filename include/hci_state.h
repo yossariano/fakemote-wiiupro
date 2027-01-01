@@ -3,7 +3,7 @@
 
 #include <stdbool.h>
 
-/* The stack running knows the Pro Controller itself: nothing of ours in it */
+/* The stack running knows the Pro Controller itself: nothing of ours in it but the GamePad */
 bool hci_state_stands_aside(void);
 void hci_state_reset(void);
 

@@ -192,9 +192,14 @@ void gamepad_claim(const u8 *bdaddr)
         g.is_lent = false;
 }
 
+bool gamepad_is(const egc_input_device_t *device)
+{
+    return device == &g.pad;
+}
+
 bool gamepad_address(const egc_input_device_t *device, u8 *bdaddr)
 {
-    if (device != &g.pad)
+    if (!gamepad_is(device))
         return false;
     if (!g.is_lent)
         return bt_ds4_pro_unused(bdaddr);
@@ -204,7 +209,7 @@ bool gamepad_address(const egc_input_device_t *device, u8 *bdaddr)
 
 void gamepad_hung_up(const egc_input_device_t *device)
 {
-    if (device == &g.pad)
+    if (gamepad_is(device))
         g.pause = PAUSE_TICKS;
 }
 #endif

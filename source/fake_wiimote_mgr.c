@@ -119,8 +119,6 @@ static inline void fake_wiimote_mgr_check_assign_input_devices(void)
 
     bool sync = in_sync_mode();
 
-    if (hci_state_stands_aside())
-        return;
     /* Find if there's a fake Wiimote without an input device assigned */
     for (int i = 0; i < MAX_FAKE_WIIMOTES; i++) {
         if (fake_wiimotes[i].active)
@@ -128,7 +126,11 @@ static inline void fake_wiimote_mgr_check_assign_input_devices(void)
 
         /* While the stack looks for devices, only the controllers asked to
          * be found (PS, or 1 + 2) get one, as a discoverable Wii Remote */
-        if (sync)
+        if (hci_state_stands_aside())
+            /* (RiftWii's driver for GameCube games has the other controllers itself. It takes
+             * any Wii Remote that asks to connect, known to it or not) */
+            input_device = hci_can_request_connection() ? input_device_get_gamepad() : NULL;
+        else if (sync)
             input_device = input_device_get_discoverable();
         else if (hci_can_request_connection())
             input_device = input_device_get_unassigned();

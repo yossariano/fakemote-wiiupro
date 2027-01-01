@@ -117,7 +117,8 @@ it to connect.
 - **GameCube games in Nintendont:** the GamePad works, as a Classic Controller, and the Pro Controller
   uses Nintendont's own support, rumble included. That goes for Nintendont in Wii mode and for
   injects and forwarders on the Wii U Menu. If one of those asks which controller to use, choose the GamePad.
-- **GameCube games in RiftWii** use RiftWii's own controller support, which is for the Pro Controller.
+- **GameCube games in RiftWii:** the GamePad works, as a Classic Controller (this needs a RiftWii version with
+  GamePad support), and the Pro Controller uses RiftWii's own support.
 
 ## Installation
 Download a release and follow its README. In short: copy `promote.wps` to

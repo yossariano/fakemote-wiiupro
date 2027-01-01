@@ -120,6 +120,7 @@ struct input_device_t { int id; fake_wiimote_t *w; bool want_sync; int resumed; 
 bool input_device_own_address(const input_device_t *d, bdaddr_t *b) { if (d->own) *b = d->addr; return d->own; }
 static input_device_t devs[2] = { { .id = 0 }, { .id = 1 } };
 static bool present[2];
+input_device_t *input_device_get_gamepad(void) { return NULL; }
 input_device_t *input_device_get_unassigned(void)
 {
     for (int i = 0; i < 2; i++)

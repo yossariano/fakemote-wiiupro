@@ -31,6 +31,8 @@ void gamepad_lend(const u8 *bdaddr);
 void gamepad_claim(const u8 *bdaddr);
 /* An address the title knows, if this is the GamePad and there is one */
 bool gamepad_address(const egc_input_device_t *device, u8 *bdaddr);
+/* Whether this is the GamePad */
+bool gamepad_is(const egc_input_device_t *device);
 /* The title hung up, if this is the GamePad: it comes back with its next press */
 void gamepad_hung_up(const egc_input_device_t *device);
 #else
@@ -46,6 +48,11 @@ static inline bool gamepad_address(const egc_input_device_t *device, u8 *bdaddr)
 {
     (void)device;
     (void)bdaddr;
+    return false;
+}
+static inline bool gamepad_is(const egc_input_device_t *device)
+{
+    (void)device;
     return false;
 }
 static inline void gamepad_hung_up(const egc_input_device_t *device) { (void)device; }

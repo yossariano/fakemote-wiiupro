@@ -720,13 +720,26 @@ input_device_t *input_device_get_discoverable(void)
     return found;
 }
 
+static bool is_unassigned(const input_device_t *in)
+{
+    return in->device && !in->assigned_wiimote && in->reconnect_delay == 0 && !is_ignored(in);
+}
+
 input_device_t *input_device_get_unassigned(void)
 {
     for (int i = 0; i < ARRAY_SIZE(input_devices); i++) {
-        if (input_devices[i].device && !input_devices[i].assigned_wiimote &&
-            input_devices[i].reconnect_delay == 0 && !is_ignored(&input_devices[i])) {
+        if (is_unassigned(&input_devices[i]))
             return &input_devices[i];
-        }
+    }
+
+    return NULL;
+}
+
+input_device_t *input_device_get_gamepad(void)
+{
+    for (int i = 0; i < ARRAY_SIZE(input_devices); i++) {
+        if (is_unassigned(&input_devices[i]) && gamepad_is(input_devices[i].device))
+            return &input_devices[i];
     }
 
     return NULL;

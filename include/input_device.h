@@ -41,6 +41,8 @@ void input_device_handle_updated(egc_input_device_t *device, void *userdata);
 /** Used by fake Wiimotes and fake Wiimote manager **/
 
 input_device_t *input_device_get_unassigned(void);
+/* The same, but the GamePad only */
+input_device_t *input_device_get_gamepad(void);
 /* One without a fake Wiimote that asked to be found (PS, or 1 + 2), or NULL */
 input_device_t *input_device_get_discoverable(void);
 /* A Wii U Pro Controller on the console's list of paired controllers: its own
