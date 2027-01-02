@@ -83,7 +83,9 @@ u32 hook_record[20] __attribute__((used));
  * .data, which the image brings along */
 u32 host_queue[2] __attribute__((used, section(".data"))) = { OH1_DEV_OH1_QUEUEID_ADDR };
 #define HOST_QUEUE (*(volatile u32 *)&host_queue[0])
-#define IN_WII_VC (HOST_QUEUE != OH1_DEV_OH1_QUEUEID_ADDR)
+/* (And in IOS 9 to 22, one image too, hook.c's give_old() does: no GamePad in that) */
+#define OLD_OH1_QUEUEID_ADDR 0x13485004
+#define IN_WII_VC (HOST_QUEUE != OH1_DEV_OH1_QUEUEID_ADDR && HOST_QUEUE != OLD_OH1_QUEUEID_ADDR)
 
 /* The second word, by either hook: this IOS is Nintendont's, which knows the Pro Controller
  * itself, rumble and all. Then the GamePad is all that's ours */
@@ -923,9 +925,11 @@ __attribute__((used)) static int OH1_IOS_ReceiveMessage_hook(int queueid, ipcmes
 #ifdef FAKEMOTE_STATIC_HOOKS
             if (IN_WII_VC)
                 gamepad_tick(HOST_QUEUE);
-            /* (2: the hook has the registers in place for it) */
-            else if (hook_record[0] == 0x524C484B && hook_record[2] == 1)
+            /* (2: where the hook has the registers for it, if it does) */
+            else if (hook_record[0] == 0x524C484B && hook_record[2]) {
+                gamepad_bus_regs = hook_record[2];
                 gamepad_tick_wii();
+            }
 #endif
             bt_ds4_tick();
             if (num_held_acl && ++held_acl_out_ticks > HELD_ACL_MAX_TICKS) {
@@ -1354,15 +1358,75 @@ static void read_bt_pro_list(const u8 *conf_buffer)
     dbglog(DL_PRO, bt_ds4_num_pro(), 0, stack);
 }
 
+#ifdef FAKEMOTE_STATIC_HOOKS
+/* The hook holds back the running IOS' number, which a program that started this IOS waits
+ * for, until the IOS takes requests (wiiu-plugin/hook/hook.c, hold_version()). That's now:
+ * the kernel has set the sign for it, which a program gives 0.4 seconds only. If it was
+ * there from the start it's left from a request to the last IOS: then it's by the clock.
+ * A thread of its own, which asks nothing of the other modules: without the number the
+ * program waits forever, so nothing init() waits for may keep it back */
+#define VERSION_STEP 2    /* ms */
+#define VERSION_LATE 1000 /* ms: this console's IOSes need about 0.65 s in all */
+#define VERSION_WORD ((volatile u32 *)0x3140)
+static void tell_version(void)
+{
+    static u32 queue_data[1] ATTRIBUTE_ALIGN(32);
+    const volatile u32 *registers = (const volatile u32 *)hook_record[2];
+    bool stale = registers && registers[3] & 8; /* HW_IPC_ARMCTRL: Y2 */
+    int queue = os_message_queue_create(queue_data, 1);
+    int timer = queue < 0 ? -1 : os_create_timer(VERSION_STEP * 1000, VERSION_STEP * 1000, queue, 0x5EEA);
+    u32 msg;
+
+    for (int i = 0; timer >= 0 && i < VERSION_LATE / VERSION_STEP; i++) {
+        if (registers && !stale && registers[3] & 8)
+            break;
+        if (os_message_queue_receive(queue, &msg, 0))
+            break;
+    }
+    os_sync_before_read((void *)VERSION_WORD, 4);
+    if (!*VERSION_WORD) {
+        *VERSION_WORD = hook_record[4 + ((hook_record[1] - 1) & 7)];
+        os_sync_after_write((void *)VERSION_WORD, 4);
+    }
+    if (timer >= 0)
+        os_destroy_timer(timer);
+}
+
+__attribute__((target("arm"))) static int version_thread(void *arg)
+{
+    (void)arg;
+    tell_version();
+    return 0;
+}
+
+static void start_version_thread(void)
+{
+    static u32 stack[0x400 / 4] ATTRIBUTE_ALIGN(32);
+    int id;
+
+    if (hook_record[0] != 0x524C484B /* "RLHK" */)
+        return;
+    os_sync_before_read((void *)VERSION_WORD, 4);
+    if (*VERSION_WORD)
+        return; /* not held back */
+    id = os_thread_create(version_thread, NULL, stack + sizeof(stack) / 4, sizeof(stack), 0x48,
+                          1 /* gone when done */);
+    if (id < 0 || os_thread_continue(id) < 0)
+        tell_version();
+}
+#endif
+
 static int init(void)
 {
     u8 *conf_buffer = boot_buffer;
     int ret;
 
+#ifndef FAKEMOTE_STATIC_HOOKS
     /* Print info */
     svc_write("$IOSVersion: FAKEMOTE:  " __DATE__ " " __TIME__
               " 64M " TOSTRING(FAKEMOTE_MAJOR) "." TOSTRING(FAKEMOTE_MINOR) "." TOSTRING(
                   FAKEMOTE_PATCH) "-" TOSTRING(FAKEMOTE_HASH) " $\n");
+#endif
 
     /* Read SYSCONF */
     ret = read_conf(conf_buffer);
@@ -1423,9 +1487,10 @@ static int init(void)
 
 int main(void)
 {
-    int ret = init();
-
-    return ret;
+#ifdef FAKEMOTE_STATIC_HOOKS
+    start_version_thread();
+#endif
+    return init();
 }
 
 void NORETURN __assert_func(const char *file, int line, const char *func, const char *failedexpr)
@@ -1437,9 +1502,11 @@ void NORETURN __assert_func(const char *file, int line, const char *func, const 
             base = c + 1;
     dbglog(DL_ASSERT, 0, line, (u8)base[0] << 8 | (u8)(base[0] ? base[1] : 0));
     dbglog_save(true);
+#ifndef FAKEMOTE_STATIC_HOOKS
     svc_write("assertion failed: ");
     svc_write(failedexpr);
     svc_write("\n");
+#endif
 
     while (1)
         os_thread_yield();

@@ -141,7 +141,7 @@ enum {
 };
 
 /* Bumped with each build put on the card: the log says which one ran */
-#define FAKEMOTE_VERSION 232
+#define FAKEMOTE_VERSION 250
 
 void dbglog(u8 code, u8 a, u16 b, u16 c);
 /* Counts the periodic timer's 5 ms ticks; returns the count */

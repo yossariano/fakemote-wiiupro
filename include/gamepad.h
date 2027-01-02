@@ -21,6 +21,7 @@ void gamepad_tick(uintptr_t queue);
 void gamepad_tick_wii(void);
 /* (gamepad_bus.c) Every tick then: true when a new state is there, 9 bytes */
 bool gamepad_bus_tick(u8 *state);
+extern u32 gamepad_bus_regs;
 /* It asks (of main.c) to have gamepad_bus_called() called in so many us */
 void gamepad_bus_call(u32 us);
 void gamepad_bus_called(void);

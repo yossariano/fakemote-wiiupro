@@ -2,11 +2,13 @@
 # build.sh FAKEMOTE-friiv.app: hook_bin.h for the plugin (the piece for the boot
 # program, and the rest: the hook with ProMote behind it)
 set -e
-cd "$(dirname "$0")"; T=${DEVKITARM:-/home/ian/devkitpro/devkitARM}/bin/arm-none-eabi
+cd "$(dirname "$0")"; T=${DEVKITARM:-${DEVKITPRO:-/opt/devkitpro}/devkitARM}/bin/arm-none-eabi
 python3 -I mkpayload.py "$1"
 F="-mbig-endian -mcpu=arm926ej-s -marm -mno-unaligned-access -Os -fno-builtin -fno-tree-loop-distribute-patterns -ffreestanding -nostdlib -Wall -Wextra"
-$T-gcc $F -T link.ld entry.S hook.c payload.S -o hook.elf
+# (--use-blx: else calls between ARM and Thumb go by way of jumps with fixed addresses)
+$T-gcc $F -mthumb -Wl,--use-blx -T link.ld entry.S hook.c payload.S -o hook.elf
 $T-objcopy -O binary hook.elf hook.bin
+! $T-nm hook.elf | grep -E '__.*(_from_arm|_from_thumb|veneer)' || exit 1
 OWN=$($T-nm hook.elf | awk '$3=="own"{print $1}')
 $T-gcc $F -T vc.ld vc.S vc.c -o vc.elf; $T-objcopy -O binary vc.elf vc.bin
 VCNIN=$($T-nm vc.elf | awk '$3=="not_nintendont"{print $1}')

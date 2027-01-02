@@ -117,6 +117,8 @@ it to connect.
 - **GameCube games in Nintendont:** the GamePad works, as a Classic Controller, and the Pro Controller
   uses Nintendont's own support, rumble included. That goes for Nintendont in Wii mode and for
   injects and forwarders on the Wii U Menu. If one of those asks which controller to use, choose the GamePad.
+- **Early games and Virtual Console in Wii mode** (the older IOSes 9 to 22) work with both controllers since
+  v0.7. Tested with test apps for each of those IOSes, not yet with a real Virtual Console game.
 - **GameCube games in RiftWii** use RiftWii's own controller support, which is for the Pro Controller.
 
 ## Installation

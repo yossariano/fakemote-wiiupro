@@ -24,7 +24,8 @@ and, if it was to be on the TV only, the picture on both screens.
   plugin has the Wii U tell that chip, before the change to Wii mode, that it's a controller.
 - `../source/game_modes.c`: the layout each game was last switched to.
 - `hook/`: what goes into the boot programs. In Wii mode (`hook.c`) each IOS hands it on to the next one, and
-  starts ProMote with the console's Bluetooth module (OH1). It stays out of the slots
+  starts ProMote with the console's Bluetooth module (OH1). IOS 9 to 22 (early games and Virtual Console) are
+  one image, OH1 included: there ProMote is put in place before they start, for both controllers. It stays out of the slots
   found above, and in Nintendont adds only the GamePad unless set otherwise. A Wii VC game brings its whole
   IOS in one image (`fw.img`): `vc.c` adds ProMote to that in memory, and `vc.S` puts it back
   when a game makes that IOS start again. In an image made for Nintendont (GameCube

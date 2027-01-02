@@ -777,8 +777,16 @@ int input_device_resume(input_device_t *input_device)
     /* egc_input_device_resume() asks the USB backend for the device descriptor */
     if (input_device->device->connection == EGC_CONNECTION_BT)
         ret = bt_ds4_resume(input_device->device);
-    else
+    else {
+#if defined(FAKEMOTE_STATIC_HOOKS) && defined(FAKEMOTE_WIIU_ONLY)
+        /* (No USB controllers in this build: what that does for the GamePad, without the
+         * USB code it would bring along) */
+        input_device->device->suspended = false;
+        ret = 0;
+#else
         ret = egc_input_device_resume(input_device->device);
+#endif
+    }
     if (wiimote)
         input_device_set_leds(input_device, player_leds(wiimote));
     return ret;

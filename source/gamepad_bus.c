@@ -13,11 +13,10 @@
 #include "gamepad.h"
 #include "utils.h"
 
-#ifndef GAMEPAD_BUS_REGS
-/* The hardware's registers, mapped there by the plugin's hook (../wiiu-plugin/hook/hook.c) */
-#define GAMEPAD_BUS_REGS 0x139A3000
-#endif
-#define REG(o) (*(volatile u32 *)(GAMEPAD_BUS_REGS + (o)))
+/* The hardware's registers, where the plugin's hook has them mapped (../wiiu-plugin/hook/hook.c;
+ * main.c sets it) */
+u32 gamepad_bus_regs = 0x139A3000;
+#define REG(o) (*(volatile u32 *)(gamepad_bus_regs + (o)))
 #define CTRL   0x570
 #define WRDATA 0x574
 #define WREN   0x578
